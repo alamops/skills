@@ -168,7 +168,7 @@ Record the red output — it goes in the report as evidence the test does its jo
 
 Apply the smallest change that removes the cause identified in Phase 4, matching the conventions of the code around it. Resist bundling refactors into a bug fix — they make the diff hard to review and blur what actually fixed the problem.
 
-Before you write it, read the sections of `references/build-rules.md` (next to this file) for what the fix touches: *Always*, plus trust, data, external, concurrency or state. A fix that adds a retry without a cap, or a new path without the guard, is the next bug report. After you write it, run that file's self-check on the files you changed.
+Before you write it, read the sections of `references/build-rules.md` (next to this file) for what the fix touches: *Always*, plus trust, data, external, concurrency, state or platform. A fix that adds a retry without a cap, or a new path without the guard, is the next bug report. After you write it, run that file's self-check on the files you changed.
 
 Then close the loop, in this order:
 

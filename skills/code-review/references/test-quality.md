@@ -28,6 +28,8 @@ For headline tests (the ones a PR claim or a fix rests on), check it directly. R
 | Tests a fake | A fake DB that substring-matches SQL text and returns canned rows, with assertions on the SQL string. "Releases the reservation when setup fails" passes even if the UPDATE targets the wrong row | Run against the real database when CI has one, and assert on rows |
 | Fixture smaller than the case it names | A fixture commented "a ~450-character path that wraps across several rows" holds a 120-character path that wraps once, so the multi-row reassembly it claims to cover never runs | Count it: measure the fixture against the case in its name or comment, and make it reach the boundary it names |
 | No-op collaborators | The property test passes `schedule: () => {}`, so nothing it claims to explore ever runs | Use the real scheduler, or a recording one, and assert what it did |
+| Fixture where the wrong rule can't fire | The "allow once" test for an explainer rule sets the user's consent off, the one state where a mis-ordered "consent on → don't show" rule can't shadow it | Test each row of the decision table with the other inputs set so an earlier rule *would* match if the order were wrong |
+| A shared piece tested instead of its users | One test of a shared hook stands in for every screen that uses it. A screen that closes the dialog instead of calling the hook's action still passes | Drive each screen that uses the hook through its own flow, including the dialog closing by itself and coming back from Settings |
 
 ## Tests that pass without running
 
@@ -67,7 +69,7 @@ Flag these as findings when the code under review needs them. Don't flag absent 
 
 ## Flaky by construction
 
-- **Sleep, then assert that nothing happened.** Under load, the sleep passes without proving anything. Wait for a positive signal instead: a row, a notification, a log line, an emitted event. Then assert the absence.
+- **Sleep, then assert that nothing happened.** Under load, the sleep passes without proving anything. Wait for a positive signal instead: a row, a notification, a log line, an emitted event, the response the absent thing depends on. Then assert the absence. An absence check with no positive control passes whether or not the bug is there.
 - **Wall-clock bounds** (`expect(elapsed).toBeLessThan(550)`). They flake under CI load. Assert ordering or counts instead.
 - **Real multi-second sleeps.** Use fake timers, or wait on the condition.
 - **Shared fixed records.** Generate unique values per run.
@@ -76,6 +78,8 @@ Flag these as findings when the code under review needs them. Don't flag absent 
 
 - **Global mutations.** `update devices set enabled = false` or `update tasks set status = 'void' where status = 'open'` touches every row in whatever database the test points at, including a developer's. Scope each mutation to rows the test inserted.
 - **No cleanup.** Tests that commit and never clean up make local reruns order-dependent. The suite should pass when run twice in a row.
+- **Writes the app makes on the test's behalf.** "Touch only rows the test created" covers the app's writes too. When every spec signs in as one shared user, and a helper grants a permission or turns a feature on, the app then uploads, syncs or logs on its own, and nothing cleans that up. A parallel worker's spec then reads those rows. The helper that caused the writes should block them, point them at data the test owns, or clean them up. Fix the leak at its source, not by filtering in the test that broke.
+- **Green with one worker only.** Leaks between tests show up only when specs run in parallel, or when an optional project or env-gated tier is on. Check the suite was run the way CI runs it.
 - **Truncation under parallel tests.** One file truncating tables while parallel files run against the same database.
 - **Leaked resources.** Queues, temp directories or listeners left behind between runs. Removing the test framework's own `uncaughtException` listener is one example.
 - **A test-only parser for a lint rule.** A hand-written lexer in a test file, doing what an existing lint rule (`import/no-cycle`, `no-restricted-syntax`) would do with no maintenance.
@@ -84,3 +88,4 @@ Flag these as findings when the code under review needs them. Don't flag absent 
 
 - **Red for the bug.** A regression test must have been observed failing at the pre-fix commit *on its assertion*. Failing because it imports a module, calls a route or uses a helper that only exists after the fix proves nothing about the bug. When the fix changed the API, the test should drive behavior that exists before and after (the public endpoint, the observable row). Otherwise the author should show the red run with a minimal shim.
 - **A named fix asserts the named failure.** If a finding was "cancelling a pending booking leaks the reserved seat," the test cancels a pending booking, then asserts the seat is free *and* that cleanup was enqueued.
+- **Tested where the bug lived.** A fix to a screen needs a test that drives that screen, not only the shared hook it calls. A fix that adds wiring (a reset registered on sign-out) needs a test through the entry point that triggers it. "The hook test covers it" is not coverage for the screen.

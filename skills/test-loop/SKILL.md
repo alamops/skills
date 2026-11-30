@@ -47,6 +47,8 @@ Run it in a background agent (on Claude Code, a `general-purpose` agent with `ru
 
 Under `--no-e2e` (or "skip e2e"), run unit and integration layers only, and say so in the report.
 
+**Run it the way CI runs it** before calling anything green: CI's worker count (at least two) and every optional project, tag or env-gated tier, such as a screenshots project behind `E2E_SCREENS=1`. Tests that leak data into each other pass when run alone and fail in parallel, so a one-worker run can't show them.
+
 **Report shape**, per layer: the command, pass/fail/skip counts, each failing test with the relevant slice of output (the assertion and the first meaningful stack frame, not 400 lines), and paths to artifacts.
 
 **Check that green is real before calling anything a pass.** Suites often "pass" without running. A common way is test helpers that quietly `return` when `DATABASE_URL` or a service is missing, so every database test passes in 0 ms. Have each layer write a JUnit XML or Jest/Vitest JSON report (`vitest --reporter=junit --outputFile=…`, `jest-junit`, `pytest --junitxml=…`, `go-junit-report`) and run:
@@ -80,7 +82,7 @@ Before anyone changes code, diagnose:
 
 When you do fan out, spawn fix agents in one message, one per failure cluster or finding, with **file-disjoint ownership** — two agents editing the same file corrupt each other's work; sequence or merge clusters that share files. On Claude Code, use `general-purpose` agents and leave the model unset unless the user asked for one. If your harness has no sub-agent tool, fix the clusters yourself, one at a time.
 
-Each fix brief carries the diagnosis and its evidence, the owned files, and the instruction to **fix the cause**, not the symptom. For a flaky test, that means readiness waits, deterministic seeds, isolated state — not sleeps, retries baked into the test, or a longer timeout on its own.
+Each fix brief carries the diagnosis and its evidence, the owned files, and the instruction to **fix the cause**, not the symptom. For a flaky test, that means readiness waits, deterministic seeds, isolated state — not sleeps, retries baked into the test, or a longer timeout on its own. When one test breaks because another test's data leaked into it, fix the leak where it starts. That's often a helper that grants a permission or signs in a shared user, after which the app writes on its own. Filtering the leaked rows out in the test that broke leaves the leak in place for the next one.
 
 Fix code is new code, and fix rounds are where new holes open. So each fix brief also carries the absolute path of `references/build-rules.md` (next to this file) with the sections for what the fix touches: *Always*, plus trust, data, external, concurrency, state or tests as relevant. It also requires the self-check at the end of that file, run with `--paths <owned files>`, and evidence in the agent's report.
 
@@ -93,9 +95,11 @@ These are off the table, in every round, for every agent:
 
 If one of these is genuinely correct (the test covers a feature that was intentionally removed), it's a decision the report states and justifies — not something that happens quietly in a fix round.
 
-**Fixing a review finding** carries four extra obligations. Each one guards against a way review fixes have gone wrong before:
+**Fixing a review finding** carries six extra obligations. Each one guards against a way review fixes have gone wrong before:
 
 - **A regression test that is red for the bug.** Write the test first, and run it against the code the review read. It must fail *on its assertion*, describing the bug. A test that fails at the old commit only because it imports a module or calls a route the fix adds proves nothing. Write it against behavior that exists on both sides of the fix, and record the red output.
+- **Tested where the bug lives.** The test drives the surface where the bug showed: the screen, the route, the job. If the bug was a screen calling a shared hook wrongly, a test of the hook alone stays green with the screen still broken. A fix that adds wiring, such as a reset registered on sign-out, gets a test through the entry point that triggers it.
+- **The whole state machine you touched.** When the finding was one transition of a dialog, gate or flow, list every transition (open, each action, closing by itself, back from Settings, remount) and check each after the fix. Fixing one transition changes the state the others run in.
 - **Every path into the guarded action, including the new ones.** If the finding was "this path skips the check", list every path into that action after the fix. The paths the fix itself adds count too: a retry, a follow-up job, a short-cut for already-validated input. That's where the same hole most often reopens. If the fix validates something an untrusted party produced, store the validated copy where that party can't write.
 - **The class, not the instance.** Grep for the pattern behind the finding (an unscoped lookup, a raw state write, an optional config fallback, a missing cleanup) and fix every site. That includes code this round is adding.
 - **Partial is partial.** If the fix closes the cited path but not a sibling, report it as partial, and say what remains.

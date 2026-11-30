@@ -15,6 +15,7 @@ When a rule conflicts with the repo's own written conventions (CLAUDE.md, lesson
 - Background work, timers and multiple instances (`concurrency`)
 - State and lifecycles (`state`)
 - Caches, time and ordering (`data`, `concurrency`)
+- Client apps, platforms and lifecycles (`platform`)
 - Files, paths and sizes (`trust`)
 - Secrets, logs and errors (`trust`)
 - Migrations and schema (`migration`)
@@ -25,11 +26,14 @@ When a rule conflicts with the repo's own written conventions (CLAUDE.md, lesson
 ## Always
 
 - **Wire what you write.** Every export you add has a production caller reachable from an entry point, or the plan names the task that wires it. If neither is true, say so in your report. "Exported and tested" is not done.
-- **Config lives in the config module.** Read the value from there. Add new keys there and read every key you add. Never re-type a value config owns: no `'30s'` or `500` at the use site. Never read env outside the config module. Production signatures take config as a required parameter, not `config ?? defaults()`.
-- **Use the mechanism that exists.** That means the transition table for state, the named gate for guarded actions, and the shared helpers and contract types. Don't build a second one alongside the first. If the existing one doesn't fit, report that.
+- **Config lives in the config module.** Read the value from there. Add new keys there and read every key you add. Never re-type a value config or the theme owns: no `'30s'`, `500` or `#1a73e8` at the use site. Never read env outside the config module. Production signatures take config as a required parameter, not `config ?? defaults()`.
+- **Use the mechanism that exists.** That means the transition table for state, the named gate for guarded actions, and the shared helpers and contract types. Don't build a second one alongside the first. If the existing one doesn't fit, report that. This holds in UI code too: a screen that uses a shared hook, store or gate calls its actions (`gate.turnOn()`, not just "close the dialog") and reads its state. A local flag that copies the hook's state is a second writer, and it stays set when the hook's state changes underneath it.
+- **A failed lookup is "unknown", not "no".** A check that depends on a lookup (a fetch, a store read, a permission query) has three outcomes: yes, no, and unknown, because it failed, timed out, or ran where the data isn't loaded. Unknown never takes the branch that stops, deletes, revokes or signs out. Retry, keep the last confirmed answer, or fail visibly, and say which in your report.
 - **No placeholders in production.** No `TODO`/`FIXME`, no `''`/`[]`/`null` returned to satisfy a type, no always-throwing stub, no exported no-op on a real path.
 - **Every reachable state has handling.** Cover errors, empty, permission-denied, and boundaries (0, 1, max, max+1). A `catch` that swallows the error is not handling.
 - **Keep the structure.** Domain logic doesn't go in the composition root. Respect the repo's file and function size limits. Moving a big function into its own file doesn't break it up. Don't create import cycles.
+- **Leave nothing untrue.** A doc comment, file header, README line or example your change made false gets updated in your owned files, and reported when it sits outside them.
+- **A rule you discover applies everywhere.** When you find a rule the code must follow (a call that has to come before every channel join, a header every request needs), check every site in your files, ported code included, and report the rule so the coordinator can sweep the rest. A rule fixed at the one site you were looking at is still broken everywhere else.
 - **Stay on the plan.** Work outside your task's scope, even something that obviously needs doing, is reported back, not built. Unplanned "passes" are how a reviewable change turns into an unreviewable one.
 
 ## Untrusted input and authorization (`trust`)
@@ -44,6 +48,7 @@ Untrusted parties are anything the system didn't write or doesn't control: clien
 - **Recognize your own outputs as inputs** in every credential mode, so the system doesn't react to itself.
 - **Build trusted objects from allowlisted fields.** Never spread an incoming object and override a few keys.
 - **New privileged action → add it to the role allowlist** in the same change. Tenant scope comes from the authenticated session at the boundary.
+- **Expose only what a client calls directly.** Grant each function, RPC, scope or IAM action to the roles that call it, and nothing more. In Postgres a new function is executable by `PUBLIC` until you revoke it, and Supabase also grants `anon` and `authenticated` by default, so revoke and grant explicitly. A helper called only from inside a `SECURITY DEFINER` function runs as that function's owner, so clients don't need EXECUTE on it. Granting it lets any signed-in user call it with arguments of their choosing.
 - **Fail closed.** A missing secret, origin check or identity provider refuses the request in production, and refuses to boot. Treat placeholder values (`CHANGE_ME`, `changeme`, empty, too short) as unset. Dev bypasses need an explicit switch that production refuses. Don't key them on loopback or `NODE_ENV` alone.
 - **A guard that reads a request value denies when the value is missing.** `if (action && ADMIN.includes(action) && !isAdmin)` lets through a request whose route matched with no `action`, such as `/items/42/` with an empty last segment. Attach the check to the route itself, or deny anything that isn't a known value. Then send the empty, trailing-slash and unknown-value requests at it and check each is refused.
 - **The kill switch is a ceiling.** The environment value caps whatever the runtime stores. Going live is its own audited, privileged action. Sandbox and dry-run modes touch nothing live, for every verb (create, update, delete).
@@ -104,6 +109,7 @@ Assume at least two instances, and a rolling deploy where old and new code run s
 
 - **One writer per state column**: the transition table. New entities get one too.
 - **Every path that ends a resource does the same cleanup**: complete, fail, cancel, supersede, expire, crash, revoke. That means releasing holders, deleting temp data, enqueueing remote cleanup, and telling the process that holds it. Write the cleanup once and call it from every path.
+- **Sign-out is one of those paths.** Every module-level variable, cache, singleton or persisted key you add that holds a user's data registers with the sign-out and account-switch reset. Otherwise the next user on the device sees the last one's data. Name each one in your report.
 - **Every non-terminal state has an exit**: a timeout, a sweeper, or an alert that repeats. Nothing waits forever.
 - **Every gate that closes has a path that reopens it** after a re-run, a retry or a new version.
 - **Scope cancel, close and supersede to the item they name.** Closing one item never cancels a sibling's work.
@@ -114,10 +120,22 @@ Assume at least two instances, and a rolling deploy where old and new code run s
 ## Caches, time and ordering (`data`, `concurrency`)
 
 - **Every cache has a TTL and a size bound.** Never cache an error or a transient failure as an answer.
+- **A cache or throttle lives as long as what it protects.** State held per instance (a hook's `useRef`, a component field, a class property) resets on every remount or new instance. A reuse window or rate limit that must survive navigation lives at module or store scope, keyed by the resource.
 - **A cached credential expires with the credential**, not on a fixed timer longer than its life.
 - **Pick one clock.** Compare database timestamps with the database clock.
 - **Every `order by` on a non-unique column gets a unique tiebreaker.**
 - **Prune what grows**: caches, temp directories, mirrors, logs.
+
+## Client apps, platforms and lifecycles (`platform`)
+
+The operating system, browser or runtime has rules the code can't see, and they mostly bite on lifecycle changes. A test on a laptop passes until the code runs on a device, in the background, or on a cold start.
+
+- **Cite the platform's rule for every call made on a lifecycle change.** Starting a service, a location or sync task, a socket, a timer or a notification when the app goes to the background, boots, wakes from a push, or runs a headless task is where restrictions apply. Android 12+ refuses to start a foreground service from the background. iOS suspends JavaScript shortly after backgrounding. Browsers throttle background tabs. Check the restriction for the pinned version in the library's native source or the platform docs, not in its config plugin, and handle the refusal.
+- **Know what each execution context has.** A headless task, background fetch, notification handler, service worker or a cold start from a deep link runs without the UI's in-memory stores, often before persisted state is rehydrated. Read what you need explicitly. If it isn't there, that's "unknown" (see *Always*), not "no".
+- **Permissions have more than two states.** Handle undetermined with and without `canAskAgain`, "allow once", "while using" vs "always", and a permission revoked in Settings while the app was in the background. Re-read the permission when the app returns to the foreground. Don't trust the value from before.
+- **Write down every transition of a dialog or gate, and handle each.** That means opening it, each button, closing by itself because the state behind it changed, coming back from Settings or another app, and a remount while it's open. A dialog handled for the button the author tested gets stuck on the others.
+- **Navigation parameters are honored in every state.** A deep link or route param that names a tab, item or mode this state doesn't have lands on a stated fallback, on a warm start and a cold one.
+- **Code no local run reaches is unverified.** That covers a path behind a build flag no test turns on, and one that only runs on a device. Give it a unit test that makes the mocked platform call fail the way the platform does, for example throw when the app state is `background`. Then name it in your report as needing a device check.
 
 ## Files, paths and sizes (`trust`)
 
@@ -158,14 +176,18 @@ Assume at least two instances, and a rolling deploy where old and new code run s
   - Assert on the record the bug would produce.
 - **Skip loudly, never return silently**, when a service or env var is missing. CI fails in that case.
 - **Reproduce the real mechanism**: two OS processes, a real kill, an injected dependency failure.
-- **Wait for conditions, never sleep.** Touch only rows the test created. The suite passes run twice in a row.
+- **Wait for conditions, never sleep.** The suite passes run twice in a row.
+- **An absence check needs a positive control.** Before asserting that something didn't appear or wasn't written, wait for a signal that it would have happened by now: the response it depends on, or a sibling element rendered in the same pass. Sleep-then-assert-nothing passes on a slow machine whether or not the bug is there.
+- **Own your rows, and the ones the app writes for you.** Touch only rows the test created. That includes what the app writes because of the test: a helper that grants a permission, signs in a shared user or turns a feature on also owns the uploads, syncs and background writes that follow. Block them, point them at data the test owns, or clean them up. Otherwise they leak into another test running in parallel.
+- **Test a decision table row by row.** When the outcome depends on several inputs (consent × permission × can-ask-again), list the rows and test each one with the other inputs set so that a wrongly ordered rule would fire. A fixture where an earlier rule can't match proves nothing about the order.
+- **Test where the behavior lives.** A screen that uses a shared hook gets a test that drives the screen. A hook test passes whether or not the screen calls the hook's actions.
 
 ## The self-check before you report
 
 Run this after the code is written and before you report back. Report each step's result.
 
 1. **Re-read your diff** (`git diff -- <owned files>`) as a reviewer would, top to bottom. Most "how did I miss that" defects are visible on a second read.
-2. **Walk every flow your task touches**, from start to finish. Check the happy path, each failure state, each command after each other command, cancel and close scope, cache expiry, and gates reopening. Write one line per flow saying what happens.
+2. **Walk every flow your task touches**, from start to finish. Check the happy path, each failure state, each command after each other command, cancel and close scope, cache expiry, and gates reopening. For a lookup, check what "unknown" does. For UI, check each dialog transition, a remount, coming back from Settings, and sign-out then sign-in as someone else. Write one line per flow saying what happens.
 3. **Run the gates on your files**:
    `python3 <skill>/scripts/quality_gates.py hygiene --worktree --paths <owned files>` and `wiring --worktree --paths <owned files>`.
    Fix every hit that's real. For each hit you leave, say why it isn't a defect.
