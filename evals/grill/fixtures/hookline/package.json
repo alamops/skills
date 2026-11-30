@@ -1,0 +1,6 @@
+{
+  "name": "hookline",
+  "private": true,
+  "scripts": { "test": "vitest run" },
+  "dependencies": { "bullmq": "5.7.0", "drizzle-orm": "0.30.0", "undici": "6.15.0" }
+}

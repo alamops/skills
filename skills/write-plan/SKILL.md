@@ -18,7 +18,7 @@ This is Phase 3 of the `implement` delivery loop, packaged to run on its own. It
 Look for, and read, whatever already exists for this feature:
 
 - `docs/plans/<slug>-investigation.md` — findings, spike verdicts, completeness inventory, runnability.
-- `docs/plans/<slug>-grill.md` — the owner's decisions, dispositions, and open assumptions.
+- `docs/plans/<slug>-grill.md` — the owner's decisions, dispositions, and open assumptions. It's kept out of git because owners answer it candidly. Carry its decisions into the plan as requirements citing `owner (grill)`, and leave out the owner's notes, reasons, names and uploads.
 - The source ask — a ticket, a PRD, a spec, or the conversation.
 
 **If there's no investigation**, do a proportionate read-only grounding pass before writing: the files the change touches, sibling code paths to mirror, every caller of what's changing (including re-exports, barrels, and scripts or jobs outside the main source tree), how the app and its tests run. On Claude Code, a couple of parallel `Explore` agents cover this; on a small change, read inline. A plan without file:line anchors is guessing at the file ownership it's supposed to guarantee.

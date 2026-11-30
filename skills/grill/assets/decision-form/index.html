@@ -129,6 +129,22 @@ h1 { font-size: 28px; line-height: 1.2; margin: 0 0 10px; letter-spacing: -.01em
 pre.code { background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; overflow-x: auto; margin: 0 0 10px; line-height: 1.5; }
 pre.code .ln { display: inline-block; width: 3.2em; color: var(--faint); user-select: none; text-align: right; padding-right: 1em; }
 
+/* figures: comparison tables, diagrams, images */
+.figs { display: grid; gap: 12px; margin: 0 0 14px; }
+.fig-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.fig { margin: 0; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); padding: 10px; }
+.fig figcaption { font-size: 13px; color: var(--muted); margin-top: 8px; }
+.fig .tbl, .fig pre.code { margin: 0; }
+.fig table { width: 100%; }
+.fig-zoom { appearance: none; display: block; width: 100%; border: 0; padding: 0; background: none; cursor: zoom-in; }
+.fig-zoom:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.fig img { display: block; max-width: 100%; max-height: 420px; height: auto; margin: 0 auto; border-radius: 6px; background: #fff; }
+.fig-missing { font-size: 13px; color: var(--warn); }
+dialog.zoom { width: fit-content; max-width: calc(100vw - 32px); max-height: calc(100vh - 32px); }
+.zoom-bar { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 8px 12px; font-size: 13px; color: var(--muted); }
+dialog.zoom img { display: block; max-width: calc(100vw - 34px); max-height: calc(100vh - 90px); margin: 0 auto; background: #fff; }
+dialog.zoom img.vector { width: min(1000px, calc(100vw - 34px)); height: auto; object-fit: contain; }
+
 details.evidence { margin: 0 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
 details.evidence > summary { cursor: pointer; padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--muted); }
 details.evidence[open] > summary { border-bottom: 1px solid var(--line); }
@@ -263,6 +279,7 @@ dialog::backdrop { background: rgba(10, 10, 20, .45); }
   let metaRestored = false;
   let draftKey = '';
   let saveTimer = 0;
+  let dirty = false; // only a change by the owner is worth saving: opening the form isn't "starting" it
   let submitted = false;
   const warned = { lite: false, none: false };
 
@@ -530,12 +547,13 @@ dialog::backdrop { background: rgba(10, 10, 20, .45); }
   // ------------------------------------------------------------ drafts
 
   function saveDraftSoon() {
+    dirty = true;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveDraft, 300);
   }
 
   function saveDraft() {
-    if (submitted || !draftKey) return;
+    if (submitted || !draftKey || !dirty) return;
     const strip = (files, dropData) => files
       .filter((f) => !f.busy && !f.error)
       .map(({ preview, busy, ...f }) => (mode === 'standalone' && f.dataUrl && (dropData || f.dataUrl.length > 2e6) ? { ...f, dataUrl: undefined } : f));
@@ -594,8 +612,13 @@ dialog::backdrop { background: rgba(10, 10, 20, .45); }
     return { savedAt: d.savedAt, dropped };
   }
 
+  // Also stops saving for the rest of this page's life, so the flush on unload (Start over
+  // reloads) can't write the cleared draft straight back.
   function clearDraft() {
-    try { localStorage.removeItem(draftKey); } catch { /* ignore */ }
+    const key = draftKey;
+    draftKey = '';
+    clearTimeout(saveTimer);
+    try { localStorage.removeItem(key); } catch { /* ignore */ }
   }
 
   // ------------------------------------------------------------ network
@@ -852,6 +875,52 @@ dialog::backdrop { background: rgba(10, 10, 20, .45); }
 
   // ------------------------------------------------------------ rendering: cards
 
+  function zoom(src, alt, caption) {
+    const dlg = h('dialog', { class: 'zoom', 'aria-label': alt || 'Figure' },
+      h('div', { class: 'zoom-bar' }, caption ? h('span', { html: mdInline(caption) }) : h('span'),
+        h('button', { type: 'button', class: 'btn small', onclick: () => dlg.close() }, 'Close')),
+      h('img', { src, alt, class: src.startsWith('data:image/svg+xml') ? 'vector' : null }));
+    dlg.addEventListener('close', () => dlg.remove());
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+    document.body.append(dlg);
+    dlg.showModal();
+  }
+
+  // Images arrive as data: URLs (the script inlines them) and SVG is drawn through <img>,
+  // so no figure can run script or fetch anything. Table cells are escaped markdown.
+  function figure(f) {
+    if (!f || typeof f !== 'object') return null;
+    const cap = f.caption ? h('figcaption', { html: mdInline(f.caption) }) : null;
+    if (f.type === 'table' && Array.isArray(f.columns) && Array.isArray(f.rows)) {
+      return h('figure', { class: 'fig md' }, h('div', { class: 'tbl' }, h('table', {},
+        h('thead', {}, h('tr', {}, f.columns.map((c) => h('th', { scope: 'col', html: mdInline(c) })))),
+        h('tbody', {}, f.rows.map((r) => h('tr', {}, (Array.isArray(r) ? r : []).map((c) => h('td', { html: mdInline(c) }))))))), cap);
+    }
+    if (f.type === 'diagram' && typeof f.text === 'string') return h('figure', { class: 'fig' }, codeBlock(f.text), cap);
+    const src = f.type === 'diagram' && typeof f.svg === 'string' ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(f.svg)}`
+      : f.type === 'image' && typeof f.dataUrl === 'string' && /^data:image\/[\w.+-]+;base64,/.test(f.dataUrl) ? f.dataUrl : null;
+    if (!src) return h('figure', { class: 'fig', 'data-visual': '' }, h('div', { class: 'fig-missing' }, `Image not embedded: ${f.src || 'no source'}`), cap);
+    const alt = typeof f.alt === 'string' ? f.alt : '';
+    return h('figure', { class: 'fig', 'data-visual': '' },
+      h('button', { type: 'button', class: 'fig-zoom', 'aria-label': `Enlarge: ${alt || plain(f.caption || 'figure')}`, onclick: () => zoom(src, alt, f.caption) },
+        h('img', { src, alt })),
+      cap);
+  }
+
+  // Tables and text diagrams take the full width; images and SVG diagrams next to each other
+  // share a row, so two mocks sit side by side and a lone screenshot gets the whole width.
+  function figureBlock(list) {
+    if (!Array.isArray(list) || !list.length) return null;
+    const out = [];
+    let row = null;
+    for (const el of list.map(figure).filter(Boolean)) {
+      if (!el.hasAttribute('data-visual')) { row = null; out.push(el); continue; }
+      if (!row) { row = h('div', { class: 'fig-row' }); out.push(row); }
+      row.append(el);
+    }
+    return h('div', { class: 'figs' }, out);
+  }
+
   function evidenceBlock(list, open) {
     if (!Array.isArray(list) || !list.length) return null;
     return h('details', { class: 'evidence', open: open || undefined },
@@ -917,6 +986,7 @@ dialog::backdrop { background: rgba(10, 10, 20, .45); }
       h('h3', { id: `t-${q.id}` }, q.title),
       q.why ? h('p', { class: 'why' }, h('b', {}, 'Why it matters: '), h('span', { html: mdInline(q.why) })) : null,
       q.context ? h('div', { class: 'context md', html: md(q.context) }) : null,
+      figureBlock(q.figures),
       evidenceBlock(q.evidence, q.impact === 'blocking'),
       answer,
       h('div', { class: 'q-foot' }, noteBtn, skipBtn),

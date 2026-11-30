@@ -111,7 +111,7 @@ Run it after any change to the script's patterns, then `python3 tools/sync_share
 
 ## Decision form
 
-`decision-form/test_decision_form.mjs` covers `skills/grill/scripts/decision_form.mjs`, the script behind the grill's browser form: spec validation, the served form's token/host/origin guards, uploads (path traversal, size limits, cleanup), submit validation, the offline `build` (script-tag escaping) and `import`, and that `implement`'s copy matches. Node 18+, no dependencies:
+`decision-form/test_decision_form.mjs` covers `skills/grill/scripts/decision_form.mjs`, the script behind the grill's browser form: spec validation (figures and the verbosity warnings included), figure files staying inside the round folder and travelling with `reask`, `exclude` keeping the grill out of git, the served form's token/host/origin guards, uploads (path traversal, size limits, cleanup), submit validation, the offline `build` (script-tag escaping) and `import`, and that `implement`'s copy matches. Node 18+, no dependencies:
 
 ```sh
 node --test evals/decision-form/test_decision_form.mjs

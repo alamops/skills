@@ -8,19 +8,22 @@
 //   node decision_form.mjs build    <form-dir | questions.json> [--out file.html] [--open]
 //   node decision_form.mjs import   <form-dir> <downloaded-answers.json> [--force] [--accept-changed-spec]
 //   node decision_form.mjs reask    <round-dir> [--out <next-round-dir>] [--force]
+//   node decision_form.mjs exclude  <path>...
 //
-// A form dir holds questions.json (written by the agent). `serve` adds answers.json and
-// uploads/ when the owner submits, then exits 0. Every command prints one JSON line per
-// event on stdout; human hints go to stderr. See references/decision-form.md.
+// A form dir holds questions.json (written by the agent) and any image files its figures
+// point at. `serve` adds answers.json and uploads/ when the owner submits, then exits 0.
+// `exclude` keeps the grill's files out of git through the repo's local exclude file.
+// Every command prints one JSON line per event on stdout; human hints go to stderr.
+// See references/decision-form.md.
 //
-// Exit codes: 0 submitted / valid / built · 1 error · 2 wait: still waiting ·
+// Exit codes: 0 submitted / valid / built / excluded · 1 error · 2 wait: still waiting ·
 // 3 serve: timed out, wait: no server running · 130 SIGINT · 143 SIGTERM.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -41,11 +44,24 @@ export const LIMITS = { note: 20000, reason: 4000, generalNotes: 50000, answered
 
 const TOP_KEYS = new Set(['$schema', 'version', 'id', 'title', 'skill', 'slug', 'round', 'owner', 'flags', 'summary', 'proven', 'sections']);
 const SECTION_KEYS = new Set(['id', 'title', 'intro', 'questions']);
-const Q_KEYS = new Set(['id', 'type', 'title', 'impact', 'oneWayDoor', 'why', 'context', 'evidence', 'options',
+const Q_KEYS = new Set(['id', 'type', 'title', 'impact', 'oneWayDoor', 'why', 'context', 'figures', 'evidence', 'options',
   'recommendation', 'allowOther', 'required', 'min', 'max', 'step', 'unit', 'placeholder', 'accept', 'multiple',
   'maxSizeMB', 'showIf']);
 const OPT_KEYS = new Set(['id', 'label', 'description', 'consequence', 'preview']);
 const EV_KEYS = new Set(['label', 'path', 'line', 'endLine', 'lang', 'code', 'url', 'note']);
+const FIGURE_TYPES = ['table', 'diagram', 'image'];
+const FIG_KEYS = new Set(['type', 'caption', 'alt', 'columns', 'rows', 'svg', 'text', 'src']);
+const IMAGE_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
+const MAX_FIGURE_MB = 5;
+const MAX_FIGURES_MB = 20;
+const MAX_SVG_CHARS = 256 * 1024;
+const MAX_TEXT_DIAGRAM = 20000;
+// Past these lengths a field stops being read and starts being skimmed. Warnings, not errors.
+const LONG = {
+  title: [180, 'a question is one sentence'],
+  why: [220, 'one line on what the answer changes'],
+  context: [700, 'two or three sentences; move proof into evidence and comparisons into figures'],
+};
 const MIME = {
   '.csv': 'text/csv', '.tsv': 'text/tab-separated-values', '.txt': 'text/plain', '.md': 'text/markdown', '.json': 'application/json',
   '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
@@ -81,6 +97,64 @@ function checkEvidence(ev, p, err, warn) {
   });
 }
 
+// An image figure names a file inside the round folder. No URLs: the page never fetches
+// anything, so a figure can't leak the form to a third party or show something else later.
+function figureSrcProblem(src) {
+  if (!isStr(src)) return 'required: a file in the round folder, e.g. "figures/export-dialog.png"';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith('/') || src.includes('\\') || src.includes('\0')) {
+    return 'must be a path relative to the round folder: no URL, absolute path or backslash';
+  }
+  if (src.split('/').some((seg) => seg === '..' || seg === '')) return 'must stay inside the round folder (no "..", no empty segments)';
+  if (!IMAGE_MIME[path.extname(src).toLowerCase()]) return `must be one of ${Object.keys(IMAGE_MIME).join(' ')}`;
+  return null;
+}
+
+function checkFigures(figs, p, err, warn) {
+  if (figs === undefined) return;
+  if (!Array.isArray(figs)) return err(p, 'must be an array');
+  if (figs.length > 3) warn(p, `${figs.length} figures: one or two that settle the question beat a gallery`);
+  figs.forEach((f, i) => {
+    const fp = `${p}[${i}]`;
+    if (!isObj(f)) return err(fp, 'must be an object');
+    for (const k of Object.keys(f)) if (!FIG_KEYS.has(k) && k !== 'mermaid') warn(`${fp}.${k}`, 'unknown field (ignored)');
+    if (!FIGURE_TYPES.includes(f.type)) return err(`${fp}.type`, `must be one of ${FIGURE_TYPES.join(', ')}`);
+    for (const k of ['caption', 'alt']) if (f[k] !== undefined && typeof f[k] !== 'string') err(`${fp}.${k}`, 'must be a string');
+    const stray = (keys) => { for (const k of keys) if (f[k] !== undefined) warn(`${fp}.${k}`, `ignored for a ${f.type}`); };
+    const needAlt = () => { if (!isStr(f.alt)) err(`${fp}.alt`, 'required: what it shows, in words, for anyone who cannot see it'); };
+    if (f.type === 'table') {
+      stray(['svg', 'text', 'src']);
+      if (!Array.isArray(f.columns) || f.columns.length < 2 || !f.columns.every((c) => typeof c === 'string')) return err(`${fp}.columns`, 'needs at least 2 header strings');
+      if (!Array.isArray(f.rows) || !f.rows.length) return err(`${fp}.rows`, 'needs at least one row');
+      f.rows.forEach((r, ri) => {
+        if (!Array.isArray(r) || !r.every((c) => typeof c === 'string')) err(`${fp}.rows[${ri}]`, 'must be an array of strings');
+        else if (r.length !== f.columns.length) err(`${fp}.rows[${ri}]`, `has ${r.length} cells; the header has ${f.columns.length}`);
+      });
+      if (f.rows.length > 20) warn(`${fp}.rows`, `${f.rows.length} rows: keep the ones that separate the options`);
+      return undefined;
+    }
+    if (f.type === 'diagram') {
+      stray(['src', 'columns', 'rows']);
+      if (f.mermaid !== undefined) return err(`${fp}.mermaid`, 'Mermaid cannot render here (the page loads no outside scripts): draw it as svg, or as a text diagram');
+      if ((f.svg === undefined) === (f.text === undefined)) return err(fp, 'a diagram needs exactly one of svg (inline SVG markup) or text (a monospace diagram)');
+      if (f.svg !== undefined) {
+        if (!isStr(f.svg) || !/^\s*(<\?xml[^>]*\?>\s*)?<svg[\s>]/i.test(f.svg)) err(`${fp}.svg`, 'must be SVG markup starting with <svg');
+        else if (f.svg.length > MAX_SVG_CHARS) err(`${fp}.svg`, `is over ${MAX_SVG_CHARS / 1024} KB: save it as a file and use an image figure`);
+        needAlt();
+      } else if (!isStr(f.text)) err(`${fp}.text`, 'must be a non-empty string');
+      else if (f.text.length > MAX_TEXT_DIAGRAM) err(`${fp}.text`, `is over ${MAX_TEXT_DIAGRAM} characters`);
+      else if (/^\s*(graph|flowchart)\s+(TD|TB|BT|LR|RL)\b|^\s*(sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt)\b/.test(f.text)) {
+        warn(`${fp}.text`, 'looks like Mermaid source, which shows here as plain text: draw it as svg, or as a text diagram');
+      }
+      return undefined;
+    }
+    stray(['svg', 'text', 'columns', 'rows']);
+    const problem = figureSrcProblem(f.src);
+    if (problem) err(`${fp}.src`, problem);
+    needAlt();
+    return undefined;
+  });
+}
+
 function validateQuestion(q, p, qById, err, warn) {
   if (!isObj(q)) return err(p, 'must be an object');
   for (const k of Object.keys(q)) if (!Q_KEYS.has(k)) warn(`${p}.${k}`, 'unknown field (ignored)');
@@ -91,6 +165,10 @@ function validateQuestion(q, p, qById, err, warn) {
   if (q.impact !== undefined && !IMPACTS.includes(q.impact)) err(`${p}.impact`, `must be one of ${IMPACTS.join(', ')}`);
   for (const k of ['why', 'context', 'placeholder', 'unit', 'accept']) if (q[k] !== undefined && typeof q[k] !== 'string') err(`${p}.${k}`, 'must be a string');
   for (const k of ['oneWayDoor', 'allowOther', 'required', 'multiple']) if (q[k] !== undefined && typeof q[k] !== 'boolean') err(`${p}.${k}`, 'must be true or false');
+  for (const [k, [n, advice]] of Object.entries(LONG)) {
+    if (typeof q[k] === 'string' && q[k].length > n) warn(`${p}.${k}`, `${q[k].length} characters, past ~${n}: ${advice}`);
+  }
+  checkFigures(q.figures, `${p}.figures`, err, warn);
   checkEvidence(q.evidence, `${p}.evidence`, err, warn);
 
   const optIds = new Set();
@@ -213,9 +291,54 @@ export function validateSpec(spec) {
   for (const q of qById.values()) {
     if (q.oneWayDoor && q.type === 'confirm') warn(`question ${q.id}`, 'a one-way door belongs in a full question, not the confirm-or-override list');
   }
-  const n = qById.size;
-  if (n > 15) warn('$.sections', `${n} questions: past ~10 real questions a pass gets skimmed; move low-stakes items into confirm questions`);
+  // No count limit: the right number of questions is the number of essential ones. What
+  // gets checked is that each question's text stays short enough to be read, not skimmed.
+  if (typeof spec.summary === 'string' && spec.summary.length > 600) warn('$.summary', `${spec.summary.length} characters: say what's being decided and where to start, in two or three lines`);
   return { errors, warnings };
+}
+
+// Every image figure, resolved inside the round folder. A path that escapes it (through
+// "..", or a symlink anywhere on the way) is refused, so a form can only show files the
+// agent put in its own folder.
+export function figureFiles(spec, dir) {
+  const errors = [];
+  const files = [];
+  let root;
+  try { root = fs.realpathSync(dir); } catch { return { errors: [`cannot read ${dir}`], files }; }
+  let total = 0;
+  for (const q of allQuestions(spec)) {
+    (Array.isArray(q.figures) ? q.figures : []).forEach((f, i) => {
+      if (!isObj(f) || f.type !== 'image' || figureSrcProblem(f.src)) return;
+      const where = `question ${q.id}, figures[${i}] "${f.src}"`;
+      let real;
+      try { real = fs.realpathSync(path.join(dir, f.src)); } catch { return errors.push(`${where}: no such file in ${dir}`); }
+      if (!real.startsWith(root + path.sep)) return errors.push(`${where}: resolves outside the round folder; copy the file into it`);
+      const stat = fs.statSync(real);
+      if (!stat.isFile()) return errors.push(`${where}: not a regular file`);
+      if (stat.size > MAX_FIGURE_MB * 1048576) {
+        return errors.push(`${where}: ${(stat.size / 1048576).toFixed(1)} MB, over ${MAX_FIGURE_MB} MB; downscale it (e.g. sips -Z 1600 <file>)`);
+      }
+      total += stat.size;
+      files.push({ question: q.id, index: i, src: f.src, real, size: stat.size, mime: IMAGE_MIME[path.extname(f.src).toLowerCase()] });
+      return undefined;
+    });
+  }
+  if (total > MAX_FIGURES_MB * 1048576) errors.push(`figures add up to ${(total / 1048576).toFixed(1)} MB, over ${MAX_FIGURES_MB} MB; downscale or drop some`);
+  return { errors, files };
+}
+
+// The spec the page renders: image figures inlined as data: URLs, so served and offline
+// copies show the same bytes and the page never fetches anything.
+export function withFigureData(spec, dir) {
+  const { errors, files } = figureFiles(spec, dir);
+  if (errors.length) return { errors };
+  const out = structuredClone(spec);
+  for (const q of allQuestions(out)) for (const f of Array.isArray(q.figures) ? q.figures : []) if (isObj(f)) delete f.dataUrl;
+  const byId = new Map(allQuestions(out).map((q) => [q.id, q]));
+  for (const f of files) {
+    byId.get(f.question).figures[f.index].dataUrl = `data:${f.mime};base64,${fs.readFileSync(f.real).toString('base64')}`;
+  }
+  return { errors: [], spec: out };
 }
 
 // ---------------------------------------------------------------- answers
@@ -541,11 +664,110 @@ function guardAnswered(dir, force) {
   return answersPath;
 }
 
+function pageSpec(spec, dir) {
+  const { errors, spec: out } = withFigureData(spec, dir);
+  if (errors.length) die(`${errors.length} figure(s) cannot be shown`, { errors });
+  return out;
+}
+
+// ---------------------------------------------------------------- git
+
+function git(args, cwd) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  return r.error ? { status: -1, stdout: '', stderr: String(r.error.message) } : r;
+}
+
+// The nearest folder that exists, with symlinks resolved, plus the part that doesn't exist
+// yet: paths are excluded before anything is written to them, and git reports real paths.
+function realish(p) {
+  let base = path.resolve(p);
+  const rest = [];
+  while (!fs.existsSync(base)) {
+    const up = path.dirname(base);
+    if (up === base) break;
+    rest.unshift(path.basename(base));
+    base = up;
+  }
+  return { existing: fs.existsSync(base) ? fs.realpathSync(base) : base, rest };
+}
+
+// Is this path inside a git work tree and not ignored? null when there's no repo to ask.
+function committable(p) {
+  const { existing, rest } = realish(p);
+  const cwd = fs.statSync(existing).isDirectory() ? existing : path.dirname(existing);
+  const top = git(['rev-parse', '--show-toplevel'], cwd);
+  if (top.status !== 0) return null;
+  const abs = path.join(existing, ...rest);
+  return git(['check-ignore', '-q', '--', abs], cwd).status === 1;
+}
+
+// A path as the agent would type it: relative to where it runs, unless that climbs out.
+function display(p) {
+  const r = rel(process.cwd(), p);
+  return !r ? '.' : r.startsWith('..') ? p : r;
+}
+
+// The grill's own files for a round folder: docs/plans/<slug>-grill/ and the record next to it.
+function grillPaths(dir) {
+  const grillDir = /^round-\d+$/.test(path.basename(dir)) ? path.dirname(dir) : dir;
+  return [grillDir, `${grillDir}.md`].map(display);
+}
+
+function privacyWarning(dir) {
+  if (committable(dir) !== true) return null;
+  return `${display(dir)} is not git-ignored, so the owner's answers could be committed. Run: node ${display(fileURLToPath(import.meta.url))} exclude ${grillPaths(dir).join(' ')}`;
+}
+
+// Escape what .gitignore treats as special, so the pattern matches only this one path.
+const gitignoreLiteral = (s) => s.replace(/[\\*?[\]!#]/g, (c) => `\\${c}`).replace(/ $/, '\\ ');
+
+function cmdExclude(paths) {
+  if (!paths.length) die('usage: exclude <path>...  (e.g. docs/plans/<slug>-grill docs/plans/<slug>-grill.md)');
+  const first = realish(paths[0]);
+  const cwd = fs.statSync(first.existing).isDirectory() ? first.existing : path.dirname(first.existing);
+  const top = git(['rev-parse', '--show-toplevel'], cwd);
+  if (top.status !== 0) {
+    emit({ event: 'excluded', git: false, message: 'not inside a git repository: nothing can commit these files' });
+    return;
+  }
+  const root = fs.realpathSync(top.stdout.trim());
+  const common = git(['rev-parse', '--git-common-dir'], cwd);
+  if (common.status !== 0) die(`git rev-parse --git-common-dir failed: ${common.stderr.trim()}`);
+  // info/exclude lives in the common dir, so one entry covers every worktree of the repo.
+  const file = path.join(path.resolve(cwd, common.stdout.trim()), 'info', 'exclude');
+  const existing = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  const lines = new Set(existing.split('\n').map((l) => l.trim()));
+  const added = [];
+  const present = [];
+  const tracked = [];
+  for (const p of paths) {
+    const { existing: base, rest } = realish(p);
+    const relPath = path.relative(root, path.join(base, ...rest));
+    if (!relPath || relPath.startsWith('..') || path.isAbsolute(relPath)) die(`${p} is outside the repository at ${root}`);
+    const pattern = `/${relPath.split(path.sep).map(gitignoreLiteral).join('/')}`;
+    if (lines.has(pattern)) present.push(pattern);
+    else { added.push(pattern); lines.add(pattern); }
+    const ls = git(['ls-files', '--', relPath], root);
+    for (const t of ls.stdout.split('\n').filter(Boolean)) tracked.push(t);
+  }
+  if (added.length) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const head = existing && !existing.endsWith('\n') ? '\n' : '';
+    const marker = existing.includes('# grill: private planning material') ? '' : '# grill: private planning material (owner answers, notes, uploads)\n';
+    fs.appendFileSync(file, `${head}${marker}${added.join('\n')}\n`);
+  }
+  emit({ event: 'excluded', git: true, file, added, present, tracked });
+  if (tracked.length) hint(`already tracked, so ignoring them changes nothing: ${tracked.join(', ')}. Tell the owner; untrack only if they ask (git rm --cached).`);
+}
+
 // ---------------------------------------------------------------- commands
 
 function cmdValidate(target) {
-  const { specPath } = resolveSpecPath(target);
+  const { dir, specPath } = resolveSpecPath(target);
   const { spec, warnings } = loadSpec(specPath);
+  pageSpec(spec, dir);
+  const privacy = privacyWarning(dir);
+  if (privacy) { warnings.push(`privacy: ${privacy}`); hint(`warning: ${privacy}`); }
   emit({ event: 'valid', spec: specPath, questions: allQuestions(spec).length, warnings });
 }
 
@@ -558,6 +780,7 @@ function scriptHash(html) {
 async function cmdServe(target, flags) {
   const { dir, specPath } = resolveSpecPath(target);
   const { spec, sha, specFile } = loadSpec(specPath);
+  const shown = pageSpec(spec, dir); // before touching the folder: a bad figure changes nothing
   const timeoutMin = numFlag(flags, 'timeout-min', { def: 240, min: 0.01, max: MAX_TIMEOUT_MIN });
   const explicitPort = flags.port !== undefined;
   const portFlag = numFlag(flags, 'port', { def: 0, min: 0, max: 65535, integer: true });
@@ -578,6 +801,8 @@ async function cmdServe(target, flags) {
   process.on('uncaughtException', (e) => die(e.message));
 
   const answersPath = guardAnswered(dir, flags.force);
+  const privacy = privacyWarning(dir);
+  if (privacy) hint(`warning: ${privacy}`);
   const html = fs.readFileSync(INDEX_HTML, 'utf8');
   const csp = `default-src 'none'; script-src ${scriptHash(html)}; style-src 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
   const token = crypto.randomBytes(18).toString('hex');
@@ -717,7 +942,7 @@ async function cmdServe(target, flags) {
       if (done || submitting) return send(res, 409, { error: 'this form was already submitted' });
       if (req.method === 'GET' && u.pathname === '/api/spec') {
         return send(res, 200, {
-          spec, mode: 'served', saveDir: rel(process.cwd(), dir) || '.', maxUploadMB: DEFAULT_UPLOAD_MB,
+          spec: shown, mode: 'served', saveDir: rel(process.cwd(), dir) || '.', maxUploadMB: DEFAULT_UPLOAD_MB,
           uploads: [...uploaded.values()].map(({ question, path: p }) => ({ question, path: p })),
         });
       }
@@ -814,11 +1039,13 @@ async function cmdWait(target, flags) {
 }
 
 function cmdBuild(target, flags) {
-  const { spec, sha } = loadSpec(resolveSpecPath(target).specPath);
+  const { dir, specPath } = resolveSpecPath(target);
+  const { spec, sha } = loadSpec(specPath);
+  const shown = pageSpec(spec, dir);
   const html = fs.readFileSync(INDEX_HTML, 'utf8');
   if (!html.includes(SPEC_TAG)) die(`${INDEX_HTML} is missing the ${SPEC_TAG} placeholder`);
   // Escape "<" so no string in the spec can close the script tag or open a comment.
-  const json = JSON.stringify(spec).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  const json = JSON.stringify(shown).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   const tag = `<script id="form-spec" type="application/json" data-sha256="${sha}">${json}</script>`;
   const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src ${scriptHash(html)}; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'">`;
   const built = html.replace(SPEC_TAG, () => tag).replace('<meta charset="utf-8">', () => `<meta charset="utf-8">\n${csp}`);
@@ -938,9 +1165,18 @@ function cmdReask(target, flags) {
   const out = path.resolve(typeof flags.out === 'string' ? flags.out : path.join(path.dirname(dir), `round-${round}`));
   const outSpec = path.join(out, 'questions.json');
   if (fs.existsSync(outSpec) && !flags.force) die(`${outSpec} already exists; edit it, or pass --force to regenerate it`);
+  // Figure paths are relative to the round folder, so the images travel with their questions.
+  const { errors: figErrors, files } = figureFiles(next, dir);
+  if (figErrors.length) die('cannot carry the figures into the next round', { errors: figErrors });
   fs.mkdirSync(out, { recursive: true });
+  for (const f of files) {
+    const dest = path.join(out, f.src);
+    if (path.resolve(dest) === f.real) continue;
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.copyFileSync(f.real, dest);
+  }
   writeJsonAtomic(outSpec, next);
-  emit({ event: 'reask', dir: out, questions: included.size, needsAnswer: [...need], round });
+  emit({ event: 'reask', dir: out, questions: included.size, needsAnswer: [...need], round, figures: files.length });
 }
 
 const USAGE = `usage:
@@ -949,7 +1185,8 @@ const USAGE = `usage:
   node decision_form.mjs wait     <form-dir> [--timeout-sec 540]
   node decision_form.mjs build    <form-dir | questions.json> [--out file.html] [--open]
   node decision_form.mjs import   <form-dir> <downloaded-answers.json> [--force] [--accept-changed-spec]
-  node decision_form.mjs reask    <round-dir> [--out <next-round-dir>] [--force]`;
+  node decision_form.mjs reask    <round-dir> [--out <next-round-dir>] [--force]
+  node decision_form.mjs exclude  <path>...`;
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
@@ -962,6 +1199,7 @@ if (isMain) {
     build: () => cmdBuild(pos[0], flags),
     import: () => cmdImport(pos[0], pos[1], flags),
     reask: () => cmdReask(pos[0], flags),
+    exclude: () => cmdExclude(pos),
   }[cmd];
   if (!run) {
     process.stderr.write(`${USAGE}\n`);

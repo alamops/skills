@@ -6,13 +6,14 @@
   "slug": "invoice-csv-export",
   "round": 1,
   "flags": ["--no-e2e"],
-  "summary": "Before this gets planned: **11 decisions** the build would otherwise make silently, plus one that only matters if you export internal notes. Start with the **Blocking** one and the two that **shape the plan**; the confirm list at the end is defaults I'd bet on — one click each.\n\nSource: ticket `BILL-412` (committed as `docs/specs/invoice-csv-export.md`).",
+  "summary": "**9 decisions** the build would otherwise make silently. Start with the **Blocking** ones; the confirm list at the end is defaults I'd bet on, one click each. What the ticket already settles is under *Already settled*.\n\nSource: ticket `BILL-412` (committed as `docs/specs/invoice-csv-export.md`).",
   "proven": [
     {
       "text": "**No background job needed.** The export query runs in 4.2 s over 50k invoices on a copy of prod-sized seed data, under the 10 s request timeout.",
       "evidence": [{ "label": "spike: timed the query", "path": "docs/plans/invoice-csv-export-investigation.md", "line": 88 }]
     },
-    "Invoices are already tenant-scoped through `scopedQuery()` (`src/billing/invoices.ts:22`), so the export inherits isolation by reusing it."
+    "Invoices are already tenant-scoped through `scopedQuery()` (`src/billing/invoices.ts:22`), so the export inherits isolation by reusing it.",
+    "**From the ticket:** the required columns are invoice number, date, customer, amount and currency, and the export is a button on the invoices page (`docs/specs/invoice-csv-export.md`, *Acceptance*)."
   ],
   "sections": [
     {
@@ -26,7 +27,19 @@
           "title": "Should invoices of soft-deleted customers appear in the export?",
           "impact": "blocking",
           "why": "Decides the WHERE clause and whether the billing-period totals in the file match the dashboard.",
-          "context": "The dashboard total **includes** them (`reports/usage.sql:40` has no `deleted_at` filter), but the customer list hides them. If the export drops them, its totals won't match the dashboard for any month with a churned customer.",
+          "context": "The dashboard total **includes** them (`reports/usage.sql:40` has no `deleted_at` filter); the customer list hides them.",
+          "figures": [
+            {
+              "type": "table",
+              "caption": "What each option does to a March export in which one customer churned on March 12",
+              "columns": ["", "Include, flagged", "Leave out", "Let the user choose"],
+              "rows": [
+                ["Total matches the dashboard", "yes", "no", "only when ticked"],
+                ["Rows for the churned customer", "4, marked `deleted`", "0", "0 or 4"],
+                ["Extra to build and test", "one column", "nothing", "a checkbox and its two states"]
+              ]
+            }
+          ],
           "evidence": [
             {
               "label": "dashboard query: no deleted_at filter",
@@ -50,6 +63,13 @@
           "title": "Which time zone decides whether an invoice falls inside the selected date range?",
           "impact": "shape",
           "why": "An invoice issued at 23:30 on the 31st lands in a different month depending on the answer.",
+          "figures": [
+            {
+              "type": "diagram",
+              "text": "                 ── Mar 31 ──────────┼── Apr 1 ──\nUTC              23:30 ● issued      │\nEurope/Berlin                        │ ● 01:30",
+              "caption": "One invoice, one instant: March in UTC, April for a tenant in Berlin (UTC+2)"
+            }
+          ],
           "options": [
             { "id": "tenant", "label": "The tenant's configured time zone", "description": "`tenants.timezone`, already used by the monthly statement." },
             { "id": "utc", "label": "UTC", "description": "What the database stores; simplest query." },

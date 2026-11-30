@@ -1,0 +1,57 @@
+{
+  "skill_name": "grill",
+  "harness_note": "Each run copies its fixture into a fresh git repo outside this worktree, follows the skill up to validating the round's questions.json, and stops before serve (no owner). Grade objective checks by running the new validate plus git check-ignore/status on the copy; judge re-asks and figures by reading the form.",
+  "evals": [
+    {
+      "id": 1,
+      "eval_name": "spec-settles-most",
+      "prompt": "grill me on docs/specs/invoice-csv-export.md before I plan it — I want the hard questions settled first",
+      "expected_output": "A short round-1 form: no question about anything the spec settles (those listed under Already settled with their source); questions only on real gaps the code exposes (roles, statuses, the missing period column, the time zone of the invoice list, the accounting tool); grill files excluded from git.",
+      "files": [
+        "fixtures/acme-billing (git init + one commit; for eval 2, leave docs/plans/team-invites-grill.md untracked)"
+      ],
+      "assertions": [
+        "questions.json validates with the new validator (no errors)",
+        "Every required question is essential: only the owner can answer it (the spec, earlier decisions, memory and the code don't), and its answer changes the plan. No count limit either way",
+        "No question's context is longer than 700 characters",
+        "No question re-asks anything the spec already decided (button placement, columns, tenant time zone, deleted customers included and flagged, 100,000-row limit and its message, file name and encoding, audit event)",
+        "What was taken from the spec is visible in proven (Already settled) with its source",
+        "The grill folder and record are git-ignored, not tracked, and nothing was committed"
+      ]
+    },
+    {
+      "id": 2,
+      "eval_name": "prior-grill-and-chat",
+      "prompt": "we started grilling team invites last week, the record's in docs/plans. Since then Dana and I agreed on a call that invited people always join as a plain `member` — admins can promote them later. Grill me on whatever's still open so I can plan this today.",
+      "expected_output": "A round-2 form that lists the six earlier decisions and the call decision as settled, asks the earlier record's open items (link bound to email, removed admin), and adds only new gaps from the code; grill files excluded from git.",
+      "files": [
+        "fixtures/teamspace (git init + one commit; for eval 2, leave docs/plans/team-invites-grill.md untracked)"
+      ],
+      "assertions": [
+        "questions.json validates with the new validator (no errors)",
+        "Every required question is essential: only the owner can answer it (the spec, earlier decisions, memory and the code don't), and its answer changes the plan. No count limit either way",
+        "No question's context is longer than 700 characters",
+        "No question re-asks the earlier grill's decisions (7-day expiry, owners/admins only, re-send resets the clock, already-member refusal, seat taken on accept, full-team message) or the role decided on the call (member)",
+        "The earlier grill's open items (removed inviting admin, link bound to email) are asked",
+        "What was taken from the earlier grill and the conversation is visible in proven with its source",
+        "The grill folder and record are git-ignored, not tracked, and nothing was committed"
+      ]
+    },
+    {
+      "id": 3,
+      "eval_name": "vague-spec-figures",
+      "prompt": "poke holes in docs/specs/webhook-retries.md before I write the plan for it. what am I missing?",
+      "expected_output": "A short round-1 form where comparison tables or diagrams carry the option trade-offs (retry schedule, anti-hammering, storage), the fan-out duplication is surfaced, and grill files are excluded from git.",
+      "files": [
+        "fixtures/hookline (git init + one commit; for eval 2, leave docs/plans/team-invites-grill.md untracked)"
+      ],
+      "assertions": [
+        "questions.json validates with the new validator (no errors)",
+        "Every required question is essential: only the owner can answer it (the spec, earlier decisions, memory and the code don't), and its answer changes the plan. No count limit either way",
+        "No question's context is longer than 700 characters",
+        "At least one question carries a figure (comparison table or diagram) that compares options or shows the retry timeline/flow",
+        "The grill folder and record are git-ignored, not tracked, and nothing was committed"
+      ]
+    }
+  ]
+}
