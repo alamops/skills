@@ -100,6 +100,7 @@ Every hit is a **lead, not a finding**. Confirm it against the code, then report
 3. **Data, concurrency & reliability.** Covers transactions, locks, retries, failure modes and multi-instance behavior. Reference: `references/reliability.md`.
 4. **Test quality.** Can each test fail for the bug it names? Reference: `references/test-quality.md`.
 5. **Operations** (when infra, IaC, CI/CD or runbooks are in the diff). Reference: `references/infra-and-ops.md`.
+6. **Client apps & platform** (when the diff has app screens, permissions, background or headless work, or deep links). Covers OS restrictions on lifecycle calls, execution contexts without state, permission states, shared hooks and dialogs, and sign-out resets. Reference: `references/client-and-platform.md`.
 
 **Correctness passes** go one subsystem or user flow at a time. Use one per major area, and group small areas together. Each walks its flows end to end and asks whether the logic does what the feature intends. That covers:
 
@@ -153,6 +154,8 @@ When an earlier review exists, the re-review has two jobs, in this order. The ea
 - **The anti-pattern returns on a new entity.** The review removed it for one entity, and the fix round reintroduces it for a new one, such as raw state writes for a new lifecycle when the old ones moved behind a transition table.
 - **A new `await` inside an old check-then-act.** The fix adds a refresh, probe or warm-up in the middle of a function that checked state and then acted. Everything read above the new `await` is stale below it, so the guards above it no longer protect the action.
 - **Code moved, not fixed.** A god file was split into files that hold the same oversized functions. Optional config parameters with a silent fallback to defaults reopen the hardcoded-config bug class the review closed.
+- **One transition fixed, the rest unchecked.** The finding touched a dialog, gate or flow, and the fix changed one transition. List every transition of that element (open, each action, closing by itself because the state behind it changed, back from Settings, remount) and check each at the new head. The fix changed the state the other transitions run in.
+- **A fix tested somewhere else.** The bug was in a screen, and the regression test drives only the shared hook the fix changed. Or the fix added wiring, such as a reset registered on sign-out, and no test goes through the entry point that triggers it. Score that finding *partial* until a test drives the place the bug lived.
 - **Docs and status describing an earlier head.** The PR body, reports, plan status, counts or commit map describe an earlier head, or disagree with each other.
 
 The scorecard goes first in the report, followed by the new findings.
@@ -187,6 +190,9 @@ Flow-level reading catches wrong intent. These questions catch code that looks r
 - **Every identity, fingerprint or dedupe key.** Can two different things share it? Two Yes/No dialogs asking different questions have the same choice labels. Can one thing produce two keys, because the key includes a cursor position, a timestamp or other render state?
 - **Every branch with a side effect** (accept, reject, cancel, default, error). Does each one pass the same guard? The reject or cancel branch feels harmless, so it's the one that skips the identity check. That is also where a doc's "always verifies" claim stops being true.
 - **Every input transform at the edge** (a trim, sanitize or normalize in a keystroke handler or request parser). Does the canonical path still see what the user gave? Transforming in two places means the validator checks a different value from the one the user typed.
+- **Every decision that rests on a lookup.** What happens when the lookup fails, times out, or runs where the data isn't loaded (a headless task, a cold start)? If "unknown" lands in the "no" branch, and that branch stops, deletes, revokes or signs out, a network blip does it for real.
+- **Every ordered rule list** (early returns, a `switch`, first-match routing). Take each case the spec, plan or a comment says must hold, and check it reaches its rule instead of returning on an earlier one. A rule order that contradicts the plan's own assumptions ships with green tests, because the tests were written from the same order.
+- **Every local flag next to a shared hook, store or gate.** It's a second writer for state the hook owns. Can the hook's state change by itself (its dialog closes because the permission was granted) while the local flag stays set?
 
 Report what these turn up as ordinary findings, with a scenario. A question that has no concrete failure in this code is not a finding.
 
@@ -235,6 +241,7 @@ An unbacked claim about security, data, or the main output is a must-fix, or a b
 - **Multi-step flow completeness and orphaned state.** Every redirect destination needs a handler, and every temporary token needs a consumer. Early durable state must roll back when a later step fails.
 - **Source-of-truth verification.** Check auth against the provider, not proxies like cookie presence. Route protection should verify assurance level and membership.
 - **RLS / policy self-recursion.** A `USING` / `WITH CHECK` that queries the table it protects, directly or through a view, throws `42P17` at query time. Fix it with a `SECURITY DEFINER` helper. When a new query touches table T, scan T's *existing* policies too.
+- **Grants wider than the callers.** In Postgres a new function is executable by `PUBLIC` until revoked, and Supabase also grants `anon` and `authenticated` by default. A `SECURITY DEFINER` helper that clients can call directly lets any signed-in user run it with arguments of their choosing. Check each new function, scope and IAM action is granted only to the roles that call it directly. A helper called only from inside another `SECURITY DEFINER` function needs no client grant.
 
 Full checklist: `references/trust-boundaries.md`.
 
@@ -252,6 +259,16 @@ Ask what happens with two instances, during a rolling deploy, on a crash between
 - **Serverless state.** Module state, in-memory queues or timers used for durable state are lost between invocations.
 
 Full checklist: `references/reliability.md`.
+
+### Client apps and platform
+
+When the change runs on a device or in a browser, list the contexts it runs in (foreground, background, headless task, push handler, cold start from a link) and what state each has. Then check:
+
+- **OS rules on lifecycle calls.** A platform API called on background, boot, a headless task or wake that the platform refuses there. Android 12+ won't start a foreground service from the background. Cite the native source or platform docs.
+- **Permission states and shared dialogs.** Walk "allow once", undetermined with and without `canAskAgain`, and revoked-while-away against the app's own consent flags. Every screen using a shared gate calls its actions, and every dialog transition is handled.
+- **Sign-out and unreached paths.** New module-level caches are cleared on sign-out. Code behind a build flag, or device-only, has a test that simulates the platform's failure.
+
+Full checklist: `references/client-and-platform.md`.
 
 ### Performance
 
@@ -298,6 +315,9 @@ Watch for these:
 - helpers that silently `return` when the database is missing;
 - sleep-then-assert-nothing;
 - global mutation of shared rows;
+- e2e helpers that grant a permission or turn a feature on for a shared user, while the app then writes to a shared database that other tests read;
+- a decision-table test whose fixture sets the other inputs so the rule under test can't be shadowed by an earlier one;
+- a hook test standing in for each screen that uses the hook;
 - fixtures smaller than the case they name: a "~450-character path across several rows" fixture that wraps once. Measure it.
 
 Also check that every variant of a new union or kind passes through at least one test.
@@ -335,7 +355,8 @@ The highest-impact bugs are often in the code that **should have changed but did
 - What flows does it take part in: user flows, jobs, event handlers, schedules? Walk the pipeline forward and backward.
 - Which error handlers, retry paths and fallbacks carry assumptions from the old happy path?
 - What state, references, caches or IDs go stale?
-- Which sibling paths handle the same concern, and do all of them apply the change? If one path refreshes tokens, cleans up a lease or checks trust, do all of them?
+- Which sibling paths handle the same concern, and do all of them apply the change? If one path refreshes tokens, cleans up a lease or checks trust, do all of them? The consumers of a shared hook, store or gate are siblings too: does each one call its actions, or does one re-implement part of an action?
+- When the change establishes a rule every site must follow (authenticate before joining a channel, send the tenant header), grep every site, including code ported from elsewhere.
 - **Flag any change whose blast radius wasn't fully traced.**
 
 ## 6. Severity
@@ -351,6 +372,7 @@ Severity follows **consequence**, not how dramatic the code looks.
 
 **Calibrate before you publish.**
 
+- **A defect is never a nit.** Nits are polish: naming, wording, style, a comment. If you can write a scenario where a user can reach the bug and sees the wrong dialog or screen, sees someone else's data, or loses work, it's a defect on a reachable path, and the table rates it (usually must-fix). Don't call it "optional". The urge to downgrade usually comes from a small diff or a finding found late, and neither changes what the user sees.
 - **Frequency decides the tier.** Ask how often each must-fix fires in the configuration the change will actually run in. "Every deploy" or "every request" moves it up to blocker. "Only if two unlikely things coincide" moves it down to should-fix.
 - **Re-check a long must-fix list.** If the list runs past about 15, reconsider each item. A long list hides the few that matter, and authors stop trusting the tiers.
 - **When the tier depends on a fact you don't have**, such as the instance count or whether a flag ships on, rate it for the likely answer, say so, and ask the question.
@@ -432,15 +454,17 @@ Review progress:
 - [ ] Gates run (wiring, hygiene); every lead confirmed or dropped
 - [ ] Earlier review scored (re-reviews only)
 - [ ] All changed files reviewed (dimension passes: …; correctness passes: …)
-- [ ] Every changed hunk asked the *Line by line* questions (awaits, out-of-order writes, queue scope, releases, rollbacks, windows, keys, branches, input transforms)
+- [ ] Every changed hunk asked the *Line by line* questions (awaits, out-of-order writes, queue scope, releases, rollbacks, windows, keys, branches, input transforms, failed lookups, rule order, local copies of shared state)
 - [ ] Wiring checked (new exports → production callers; objective outputs → production path)
 - [ ] Claims audited against the code at head
 - [ ] Security & trust boundaries swept
 - [ ] Reliability swept (instances, transactions, retries, loops, cleanup parity)
 - [ ] Tests checked for whether they can fail
+- [ ] Client & platform checks (if app screens, permissions, background work or deep links are in the diff)
 - [ ] Infra/runbook checks (if in the diff)
 - [ ] Blast radius traced
 - [ ] Every blocker / must-fix re-verified by hand
+- [ ] Severities calibrated: no finding with a user-visible scenario rated nit
 - [ ] Report written
 ```
 

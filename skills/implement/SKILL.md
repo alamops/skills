@@ -46,6 +46,7 @@ Each flag is a deliberate trade the user chose, so make it auditable rather than
 9. **Done means wired.** A unit that is written, exported and unit-tested, but that no production entry point ever reaches, is not done. It's the most expensive kind of remainder, because every checkbox and every report line says it's finished, so nobody goes looking for it. The same goes for the feature's own outputs. If the objective is "produce X", some production path has to create X, and some test has to drive that path from the entry point.
 10. **Claims match evidence at the final head.** Every "done" you write has to be backed by evidence at the final commit. That covers the plan's ledger, the report, a PR body, a generated summary, and commit messages. "Wired" means you found the caller. "Tested" means you have the run's counts. "Fixed" means you re-ran the scenario. Write claims last, after the final run, and never from memory of an earlier wave. A stale claim misleads the next reader more than no claim would.
 11. **The contract lives in the repo.** Every spec, PRD or decision the build relies on has to be readable by a reviewer from the repo itself. Cite it by repo-relative path. A path on your machine, a chat link, or a line number in a file nobody else has doesn't count. When the build changes the spec, the change is a visible diff, and a human approves it. Your own approval doesn't count.
+12. **Without sub-agents, nothing gets skipped.** Your harness may have no sub-agent tool, or the user or a calling pipeline may forbid spawning agents. Then you do each phase's labor yourself, in the same order. The reviews still happen: each risky wave's review, and Phase 5. Run them as separate read-only passes over the diff, re-read from disk. They're what a solo run is most tempted to drop, and what it needs most, because nobody else has read the code. Say in the report that the run was solo and how each review was done.
 
 ## Autonomous mode (`--auto`)
 
@@ -358,19 +359,26 @@ The plan must be decomposition-ready — it's the contract every downstream agen
    For each task: an ID, a one-line goal, the **exact files it owns** (disjoint from
    its wave-siblings), dependencies (which task/wave must land first), acceptance as
    checkable scenarios (given/when/then — failure states and sequences included, each
-   with how it's proven), **risk** tags (trust / data / external / concurrency / state /
-   migration / infra / tests / none — they pick each agent's build rules and which waves
-   get reviewed), and **wired by** — the production entry point that reaches this code,
-   or the task ID that wires it in. A task whose code nothing in production reaches
-   isn't a task, it's remainder.
+   with how it's proven; a multi-input decision written out as rows; what yes, no and
+   unknown each do for any check that rests on a lookup), **risk** tags (trust / data /
+   external / concurrency / state / platform / migration / infra / tests / none — they
+   pick each agent's build rules and which waves get reviewed), and **wired by** — the
+   production entry point that reaches this code, or the task ID that wires it in. A
+   task whose code nothing in production reaches isn't a task, it's remainder.
 ## 5. Work breakdown — test tasks  (unit / integration / e2e; which impl task each covers)
    State explicitly whether e2e applies — and to which user flows — or why it doesn't
    (including "skipped via --no-e2e" when that flag is active).
    If it applies, record the run recipe from Phase 1: e2e command, how the app and its
-   services start, seed data, and any credentials/environment prerequisites.
+   services start, seed data, and any credentials/environment prerequisites — with
+   CI's worker count and every optional project.
    Include an assembled-flow test per §1 success criterion, a pass through every variant
    of any new union / kind / message type, and the negative paths at each trust boundary.
-## 6. Execution waves  (which tasks run in parallel; the barrier between waves)
+   Also a full-flow test for each screen that uses a shared hook or gate, a positive
+   control before every absence check, e2e helpers that own the writes the app makes
+   for them, and a simulated platform failure for each path no local run reaches.
+## 6. Execution waves  (which tasks run in parallel; the barrier between waves; owner
+   checkpoints between waves, such as screenshots or a device check, and that under
+   --auto each is recorded as skipped, never passed)
    Delivery slices: when the change will be too big to review as one diff (roughly
    >1,500 changed lines, or several subsystems), the stack of PRs it ships as — each
    one wired, green, and deleting what it doesn't wire.
@@ -398,11 +406,12 @@ The **work breakdown is the heart of the plan**: partition the feature into task
 
 Build the ledger (§9) *before* the breakdown and let it feed the breakdown, not the other way around — a remainder you notice while writing tasks tends to get written down; a remainder you enumerate first gets a task.
 
-Three things in the breakdown deserve extra attention:
+Four things in the breakdown deserve extra attention:
 
+- **The plan agrees with itself.** Agents implement pinned code, pseudo-code and rule orders exactly, and tests written from the same plan agree with them, so a contradiction there ships green. Before presenting, trace every §8 assumption, §1 criterion and acceptance or QA item through the pinned interfaces. In a first-match rule list, check that each case reaches its own rule. For each OS or runtime call made on a lifecycle change (background, boot, headless, wake), §2 cites the platform's restriction at the pinned version. When the plan pins grants, each goes only to the roles that call it directly.
 - **Wiring is a task.** Most features have a small composition step: registering the route, the job, the handler, the plugin, or reading the config key. Give it to one task in a late wave, by name. When nobody owns it, it doesn't happen, and every module ships tested and unreachable.
 - **Respect the structure the repo already has.** Check the repo's file and function size limits and layering rules. If the repo already routes state writes through a transition table, the new entity's states go through one too. The composition root stays wiring, not a second domain layer. Plan the module boundaries now, because splitting a 2,000-line file in review costs far more.
-- **One enforcement point per invariant.** If an action needs a trust check, every path that reaches it calls the same gate. That includes the batch version, the retry, the follow-up job, and the fallback. When a task adds a new path to a guarded action, its acceptance says "goes through `<gate>`".
+- **One enforcement point per invariant.** If an action needs a trust check, every path that reaches it calls the same gate. That includes the batch version, the retry, the follow-up job, and the fallback. When a task adds a new path to a guarded action, its acceptance says "goes through `<gate>`". UI state counts too: every screen that uses a shared hook or gate calls its actions and keeps no copy of its state.
 
 **Present the plan to the user and get explicit approval before writing any code.** Lead with any unratified one-way decisions and how big the ledger made the job, then the approach and waves. Offer to adjust. This is the second and final hard gate — *unless `--auto` is active*, in which case self-approve and continue (see *Autonomous mode*).
 
@@ -433,7 +442,7 @@ The agent reports back any place where the existing mechanism didn't fit, rather
 Three more things go in every brief, because a coding agent can only prevent what it was shown:
 
 - **Invariants and runtime shape.** Paste the plan's §7 text, not a summary: the rules every path must obey and where each is enforced, the instance count, and what a crash between steps must leave behind.
-- **Build rules.** Give the absolute path of `references/build-rules.md` and the sections to read: *Always*, plus one per risk tag the plan put on the task (`trust`, `data`, `external`, `concurrency`, `state`, `migration`, `infra`, `tests`). They're the review rubric turned into rules for writing, so most of what Phase 5 would flag never gets written.
+- **Build rules.** Give the absolute path of `references/build-rules.md` and the sections to read: *Always*, plus one per risk tag the plan put on the task (`trust`, `data`, `external`, `concurrency`, `state`, `platform`, `migration`, `infra`, `tests`). They're the review rubric turned into rules for writing, so most of what Phase 5 would flag never gets written.
 - **Self-check before reporting.** This is the closing section of build-rules.md:
   1. Re-read the diff of the owned files.
   2. Walk every flow the task touches, end to end, including failure states and command sequences.
@@ -449,20 +458,22 @@ Three more things go in every brief, because a coding agent can only prevent wha
 - **Verify every task, and send back what isn't right.** A summary is what the agent meant to do, and the diff is what it did. You're the last line before the wave is committed and later waves build on it. Do the following for each task:
   1. Read its diff, not its summary.
   2. Check each acceptance scenario against the code and the agent's evidence.
-  3. Check its brief clauses: wiring, config, the state machine and gates, the §7 invariants, and the build rules for its tags.
+  3. Check its brief clauses: wiring, config, the state machine and gates, the §7 invariants, and the build rules for its tags. For each shared hook, store or gate it added or changed, grep the consumers: each calls its actions and keeps no copy of its state. Each new module-level cache that holds user data is cleared on sign-out.
   4. Run `quality_gates.py hygiene` and `wiring --worktree --paths <owned files>` yourself, because the agent's clean self-check is a claim, not evidence.
   5. Send anything wrong back to the same agent (on Claude Code, `SendMessage`, so it keeps its context). The request gives what's wrong with file:line, what it should do instead, and what evidence to return. Never quietly fix it yourself while the agent reports success.
   6. Re-verify the fix. After two fix rounds, do it yourself if it's small, or surface it as a plan problem.
 
   Commit the wave only when every task passes. Record each task's outcome for the report: passed first time, passed after N rounds, or escalated.
-- **Review risky waves before anything builds on them.** When a wave holds a task tagged `trust`, `data`, `external`, `concurrency`, `state` or `migration`, or adds more than about 500 lines, spawn a read-only reviewer on the `code_review` runner. Scope it to that wave's diff, and give it the tasks' acceptance and §7. Fix its must-fix findings through the owning task's agent before the next wave starts. Phase 5 still reviews the whole diff. The wave review exists because a pattern that's wrong in wave 1 gets copied by waves 2–4, and fixing it in Phase 5 means rewriting all four.
+- **Review risky waves before anything builds on them.** When a wave holds a task tagged `trust`, `data`, `external`, `concurrency`, `state`, `platform` or `migration`, or adds more than about 500 lines, spawn a read-only reviewer on the `code_review` runner. Scope it to that wave's diff, and give it the tasks' acceptance and §7. Fix its must-fix findings through the owning task's agent before the next wave starts. Phase 5 still reviews the whole diff. The wave review exists because a pattern that's wrong in wave 1 gets copied by waves 2–4, and fixing it in Phase 5 means rewriting all four. With no sub-agents (core rule 12), review the wave yourself before committing it: re-read the wave's diff from disk, then run the `code-review` skill on it read-only, or walk each of the wave's risk-tag sections in build-rules.md rule by rule, with one line of evidence per rule. A wave committed unreviewed goes at the top of the report.
+- **Sweep a rule found mid-build.** When a task finds a rule every site must follow ("authenticate before every channel join", "every request carries the tenant header"), grep every site, including ported code and earlier waves. Fix or schedule each one, and add the rule to §7 so later briefs carry it.
+- **Stop at the plan's owner checkpoints.** If the plan asks the owner to approve something between waves (screenshots, a device check), wait for it. Under `--auto`, record each one as skipped in the plan's `Status` and at the top of the report. Never record it as passed.
 - **No off-plan waves.** Work the plan doesn't contain is a plan change, however obviously needed. That includes a "trust pass", a "hardening pass", a cleanup or a refactor. Write it into the plan first, with tasks, owned files, acceptance and risk tags. Get the owner's yes, or under `--auto` record it in §8. Only then build it. A late unplanned commit of thousands of lines is what makes a change unreviewable, and it silently rewrites earlier waves. A change you make to an approved plan while the owner is away stays marked as yours. Update the plan's Gates row to show it. A one-way door among those changes, such as a new endpoint reachable without login or a weakened required behavior, gets the unratified treatment from Phase 2.
 - **distribute vs race.** Under `distribute`, each task goes to one runner (round-robin or by suitability — give the cheaper runner the mechanical tasks, the stronger one the subtle tasks). Under `race`, send the same task to every runner and pick the best result yourself.
 - **Avoiding collisions.** The plan already partitions files by task, so same-wave agents shouldn't collide *on source files*. Two hazards remain:
   - **Shared tooling side effects.** File-disjointness isn't enough when a wave mixes runner types. An external CLI runner (`codex`/`shell`) and an in-tree `claude` sub-agent occupy the **same working tree** at once, and the CLI may rewrite shared surfaces the file partition never mentioned — formatters, `package-lock`/lockfiles, the git index, generated code. Whenever an external CLI runner shares a wave with any other runner, give it its own checkout (worktree isolation) or serialize it after the in-tree agents. This is also why `cross_host: true` belongs on read-only phases: on a writing phase it guarantees exactly this collision.
   - **Unavoidable shared files.** If two tasks must both edit a central file (e.g. a registry), either (a) sequence them into separate waves, or (b) run the colliding agents with `isolation: "worktree"`. Prefer clean partitioning — reach for worktrees only when partitioning is genuinely impossible.
   - **Merging worktrees.** Isolated agents commit on their own branch; afterward **you** merge them into the working branch one at a time (`git merge` per worktree) and resolve any conflicts yourself. Because merging is the step most likely to strand or clobber work, treat it as a last resort behind re-partitioning.
-- **Checkpoint after each wave.** Run a quick sanity pass, then commit the wave as `wave N: <summary>`. The sanity pass covers build and typecheck if cheap, plus a check that each new export from this wave either has a production caller or is named in a later task's "wired by". Write the commit message from `git diff --stat`, not from the plan: say what the commit actually contains, and keep unrelated concerns out of it. The plan plus these commits are your resume points. If a later wave, the review, or a test run fails, you pick up from the last green wave instead of restarting the build. Never discard completed work because something downstream failed. Update the plan's `Status` row as each wave lands.
+- **Checkpoint after each wave.** Run a quick sanity pass, then commit the wave as `wave N: <summary>`. The sanity pass covers build and typecheck if cheap, plus a check that each new export from this wave either has a production caller or is named in a later task's "wired by". Write the commit message from `git diff --stat`, not from the plan: say what the commit actually contains, and keep unrelated concerns out of it. The plan plus these commits are your resume points. If a later wave, the review, or a test run fails, you pick up from the last green wave instead of restarting the build. Never discard completed work because something downstream failed. Update the plan's `Status` row as each wave lands. A checkpoint commit claims the wave's barrier holds. If the plan's barrier (say, "full e2e green") fails, fix it inside the wave first. Don't commit it as "WIP" and move on, and don't fold two waves into one commit.
 - **Close with a wiring audit.** Before Phase 5, run `python3 scripts/quality_gates.py wiring --base <base>` (`scripts/` sits next to this file; Python 3.9+, standard library only.). It lists every new export that nothing in production reaches, because only its own file, re-export barrels or tests use it. It also lists config keys that are parsed and never read. Confirm each hit, and trace the routes, job and message types, and metrics it can't see, up to an entry point. Then take each §1 success criterion and find the production code that produces it. Anything unwired, any production stub, and any config key with no reader gets fixed in a sweep wave now, or goes to the owner as a plan change. It never ships as "available". This takes minutes, and it catches the defect that otherwise survives every later phase. Unit tests pass on unwired code, and the reviewer sees well-tested modules.
 
 See *Spawning runners* below for the exact mechanics of Claude vs shell runners.
@@ -481,7 +492,7 @@ Spawn a `general-purpose` agent on the `code_review` runner to review the diff p
 
 Either way, **require the agent to state in its report which rubric it actually used**, so you can confirm the intended path was taken rather than infer it.
 
-> **Built-in review rubric (fallback):** read `references/review-rubric.md` and paste it into the brief whole. It's self-contained so an external CLI can follow it. It covers wiring and claims, security and trust boundaries, reliability under the real deployment shape, data and transactions, consistency and config, structure, blast radius, and completeness. Each finding comes with a severity, file:line, a concrete failure scenario and a fix. Don't flag absent tests (Phase 6 adds them). Read-only.
+> **Built-in review rubric (fallback):** read `references/review-rubric.md` and paste it into the brief whole. It's self-contained so an external CLI can follow it. It covers wiring and claims, security and trust boundaries, reliability under the real deployment shape, data and transactions, consistency and config, structure, client apps and platform rules, blast radius, and completeness. Each finding comes with a severity, file:line, a concrete failure scenario and a fix. Don't flag absent tests (Phase 6 adds them). Read-only.
 
 Before spawning the reviewer, run the mechanical pre-checks yourself: `python3 scripts/quality_gates.py hygiene --base <base>` and `wiring --base <base>`. Hygiene flags these patterns in the added lines:
 
@@ -547,7 +558,7 @@ When it applies: extend the project's existing e2e harness (Playwright, Cypress,
 
 Spawn **one background agent** on the `tests_running` runner to run the suite (the project's test command — discover it in Phase 1) and report back: pass/fail counts, the failing tests, and the relevant output. Background is ideal here — you'll be notified when it finishes. If the command is unknown, ask the user once for it (and note it in the plan for next time).
 
-**"The suite" means everything CI runs**, read from the CI config: typecheck, lint, format check, migration down-and-up, and builds, not just the test runner. A run that's green locally and red in CI on lint isn't green.
+**"The suite" means everything CI runs**, read from the CI config: typecheck, lint, format check, migration down-and-up, and builds, not just the test runner. A run that's green locally and red in CI on lint isn't green. Run it the way CI does, too: CI's worker count (at least two) and every optional project or env-gated tier. Tests that leak data into each other pass alone and fail in parallel.
 
 **Check that green is real.** Have the runner write a machine-readable report: JUnit XML (`vitest --reporter=junit --outputFile=…`, `jest-junit`, `pytest --junitxml=…`, `go-junit-report`) or Jest/Vitest JSON. Then run:
 
@@ -577,6 +588,8 @@ The same discipline applies when Phase 5 hands you must-fixes, and when the whol
 
 - **Map every finding.** In the plan (§4), give each finding a row with its ID **and** title, the task that fixes it, and the regression test that proves it. Use ID plus title everywhere. "Findings 1–N" by number alone can't be checked by anyone reading later. When the review comes back for another round, it will score against this map.
 - **Red for the bug, at the pre-fix commit.** Before fixing, run each regression test against the code the review read, and confirm it fails *on its assertion*, describing the bug. A test that fails only because it imports a module or calls a route the fix adds proves nothing. When the fix must change the API, write the test against behavior that exists on both sides of the fix, such as the public endpoint or the observable row, and record the red output.
+- **Test where the bug lives.** The regression test drives the surface where the bug showed: the screen, the route, the job. "The shared hook's test covers it" doesn't show the screen calls the hook. A fix that adds wiring, such as a reset registered on sign-out, gets a test through the entry point that triggers it.
+- **Map the whole state machine you touched.** When the finding was one transition of a dialog, gate or flow, list every transition (open, each action, closing by itself, back from Settings, remount) and check each after the fix. The fix changed the state the others run in.
 - **Re-trace the invariant across every path, including the ones the fix adds.** If the finding was "path A reaches the action without the gate", list every path into that action after the fix. A new retry, follow-up job or fallback added by the fix is the classic place the same hole reopens. If the fix validates something an untrusted party produced, store the validated copy where that party can't write. Pin its hash, and re-verify it when it's loaded.
 - **Fix the class, not the instance.** A finding about one site usually has siblings: other lifecycles with the same raw state writes, other handlers with the same missing ownership check, other callers with the same optional config. Grep for the pattern and fix them all. The review's structural fixes also apply to anything new the round adds. Splitting a god file into files that hold the same 400-line functions only moves the problem. Break the functions up.
 - **Partial is partial.** Report each finding as *fixed*, *partial* (say what remains), or *not fixed* (say why), with the commit and the test. Never round partial up to fixed. The next review will check, and a false "fixed" costs more trust than an honest "partial".
@@ -632,6 +645,7 @@ Resolve a phase in three steps: look up its `use:` role(s) in `models:`; take th
 Write the report **last, from evidence at the final head**: the final test run's counts, the wiring audit's results, and `git log <base>..HEAD`. Don't build it from what earlier waves said they'd do. The same applies to anything the run writes for other readers, such as a PR body or a generated summary.
 
 When the loop completes, give the user a tight wrap-up:
+- **What the safety net didn't cover**, first, when anything applies: a solo run and how its reviews were done, waves committed unreviewed, owner checkpoints skipped, and code no local run reaches (behind a build flag, device-only), each with what a device check must confirm.
 - **Plan:** `docs/plans/<slug>.md`.
 - **Gates:** whether the grill and plan approval went through the owner, or were self-resolved under `--auto`. If autonomous, lead with this and link the plan's §8 Q&A table, plus anything you scoped out as a one-way decision — an absent owner's first question is "what did you decide for me?", and it should be answered before they have to ask. Do the same when the owner told you to stop asking in an interactive run: list the **unratified** decisions first, and any amendments the build made to the spec, so they can be copied into the PR body for a reviewer to ratify.
 - **Implemented:** the waves/tasks that ran and which runner did each, with each task's verification outcome (passed first time / after N fix rounds / escalated) and what each wave review caught.

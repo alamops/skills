@@ -18,6 +18,8 @@ For every finding, give:
 
 If you can't build a scenario, list it as a question instead. At the top of your report, state which rubric you used.
 
+A nit is polish: naming, wording, style. If your scenario has a user reaching the bug and seeing the wrong dialog or screen, seeing someone else's data, or losing work, it's a defect, usually must-fix. Never rate it nit or "optional".
+
 Walk every changed file and check each of the following.
 
 **0. Feature logic.** Walk each user flow the change touches from start to finish:
@@ -27,6 +29,8 @@ Walk every changed file and check each of the following.
 - **Command sequences.** Does a command still work after another ran on the same version?
 - **Gates.** Does every gate that closes reopen?
 - **Inputs.** Are options and arguments honored, or accepted and ignored?
+- **Failed lookups.** For each decision that rests on a lookup, what happens when it fails or the data isn't loaded? "Unknown" must not take the branch that stops, deletes or signs out.
+- **Rule order.** In each first-match list (early returns, `switch`), does every case the plan or spec names reach its own rule, or return early on one above it?
 
 **1. Wiring and claims**
 - **Production callers.** Every new export, route, job type, message type, config key and metric needs a caller outside its own file, outside barrel re-exports, and outside tests, and that caller must be reachable from a real entry point. Show the grep. Code that only its own tests call is a must-fix.
@@ -48,6 +52,7 @@ Walk every changed file and check each of the following.
 - **Pre-auth limits.** Payload, handshake deadline and connection cap. Constant-time compares. Replay protection.
 - **Fail closed in production.** Missing security config must be refused at boot. Placeholder secrets must be treated as unset. Dev bypasses must not key on loopback or env alone.
 - **Authorization.** A new privileged action must be on the role allowlist. A kill switch must be a ceiling the runtime can't override. Sandbox modes must touch nothing live, for any verb.
+- **Grants.** Each new function, scope or IAM action is granted only to the roles that call it directly. Postgres makes new functions executable by `PUBLIC` (Supabase adds `anon` and `authenticated`) until revoked, so a `SECURITY DEFINER` helper clients can call directly is a hole.
 - **The classics.** Injection, XSS, CSRF, authorization before destructive operations, atomic security transitions (no read-then-write), timeouts on external calls, multi-step flow completeness, orphaned state on failure, and auth checked against the provider rather than a proxy for it. Also check row-level security policies that query their own table.
 - **Secrets.** No secrets in argv, URLs, logs or stored payloads. No whole `process.env` passed to child processes.
 
@@ -94,13 +99,23 @@ Walk every changed file and check each of the following.
 
 **7. Blast radius and completeness**
 - **Changed interfaces.** Every caller of a changed function, type or interface must be updated.
-- **Sibling paths.** Paths that handle the same concern must all apply the change.
+- **Sibling paths.** Paths that handle the same concern must all apply the change. Every screen that uses a shared hook, store or gate calls its actions and keeps no local copy of its state. A rule every site must follow (authenticate before each channel join) holds at every site, ported code included.
 - **Old assumptions.** Error handlers and retries can carry assumptions from the old happy path. Check for state, caches and IDs that go stale.
 - **Shape changes.** A change of shape must propagate through types, validation, serializers, contracts, fixtures and generated code.
 - **States.** Every state the new code can reach (error, empty, permission-denied, boundary) needs handling.
 - **Leftovers.** Look for orphaned dead code, docs and comments the change made untrue, and new `TODO`/`FIXME`/`XXX`/`HACK` markers or placeholder throws.
 
-**8. Infra, CI and runbooks** (only if they're in the diff)
+**8. Client apps and platform** (only if app screens, permissions, background or headless work, or deep links are in the diff)
+- **Lifecycle calls.** An OS or runtime API called on background, boot, a headless task or wake must be allowed there. Android 12+ refuses to start a foreground service from the background. Cite the native source or platform docs.
+- **Execution contexts.** A headless or background task has no in-memory store and may run before persisted state loads.
+- **Permissions.** Handle undetermined with and without `canAskAgain`, "allow once", "while using" vs "always", and revoked while away. Re-read on return to the foreground. Check each permission state against the app's own consent flags.
+- **Dialogs.** Every transition is handled: each button, closing by itself because the state behind it changed, back from Settings, remount.
+- **Session state.** Every new module-level cache, singleton or subscription holding user data is cleared on sign-out.
+- **Per-instance state.** A cache or throttle in a hook ref resets on every remount.
+- **Navigation.** Every deep-link parameter works in every state, on a cold start too.
+- **Unreached code.** A path behind a build flag or device-only needs a test that simulates the platform's failure.
+
+**9. Infra, CI and runbooks** (only if they're in the diff)
 - **Ordering.** Is anything applied before its artifact exists? Does a managed service roll back config silently?
 - **Permission semantics.** A missing list permission turns 404 into 403. Check how the consumer reads each response.
 - **Positive controls.** Every alarm and metric needs proof it's emitted.
