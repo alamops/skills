@@ -52,8 +52,10 @@ export interface Question {
   oneWayDoor?: boolean;
   /** (md, one line) What changes in the plan depending on the answer. */
   why?: string;
-  /** (md) Everything needed to decide without leaving the page. */
+  /** (md) Two or three sentences: what you found and why it's a question. validate warns past ~700 characters. */
   context?: string;
+  /** Show instead of narrate: a comparison table, a diagram, a screenshot or mock. Shown after context. */
+  figures?: Figure[];
   evidence?: Evidence[];
   /** single | multi | rank */
   options?: Option[];
@@ -92,6 +94,41 @@ export interface Recommendation {
   value: string | number | string[];
   /** (md inline) Why, in one line. Required. */
   reason: string;
+}
+
+/** Rendered full width (table, text diagram) or in a side-by-side grid (images, SVG), click to enlarge. */
+export type Figure = TableFigure | DiagramFigure | ImageFigure;
+
+/** A comparison table: typically options as columns, criteria as rows. */
+export interface TableFigure {
+  type: 'table';
+  /** (md inline) Header cells, at least 2. */
+  columns: string[];
+  /** (md inline) Each row has exactly one cell per column. validate warns past 20 rows. */
+  rows: string[][];
+  caption?: string;            // (md inline)
+}
+
+/** Exactly one of svg or text. No Mermaid: the page loads no outside scripts to render it. */
+export interface DiagramFigure {
+  type: 'diagram';
+  /** Inline SVG markup (max 256 KB), drawn as an image, so scripts in it never run. Needs alt. */
+  svg?: string;
+  /** A monospace diagram: ASCII or box drawing, shown as-is. */
+  text?: string;
+  alt?: string;
+  caption?: string;            // (md inline)
+}
+
+/** A screenshot, mock or rendered chart, copied into the round folder. Inlined by the script as a data: URL. */
+export interface ImageFigure {
+  type: 'image';
+  /** Relative to the round folder, e.g. "figures/export-dialog.png": .png .jpg .jpeg .gif .webp .svg,
+   *  max 5 MB each and 20 MB per form. No URLs and no paths outside the folder. `reask` copies it forward. */
+  src: string;
+  /** Required: what it shows, in words. */
+  alt: string;
+  caption?: string;            // (md inline)
 }
 
 export interface Evidence {

@@ -1,0 +1,3 @@
+model User { id String @id @default(cuid()) email String @unique memberships Membership[] }
+model Team { id String @id @default(cuid()) name String seatLimit Int @default(5) memberships Membership[] }
+model Membership { teamId String userId String role String team Team @relation(fields: [teamId], references: [id]) user User @relation(fields: [userId], references: [id]) @@id([teamId, userId]) }

@@ -595,6 +595,181 @@ test('reask on a complete round writes nothing', async () => {
   assert.ok(!fs.existsSync(path.join(dir, 'next')));
 });
 
+// ---------------------------------------------------------------- figures
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+function withImage(spec = example(), src = 'figures/dialog.png') {
+  spec.sections[0].questions[0].figures.push({ type: 'image', src, alt: 'The export dialog today', caption: 'Today' });
+  return spec;
+}
+
+test('figures: validate accepts tables, diagrams and images, and rejects broken or unsafe ones', () => {
+  const ok = withImage();
+  ok.sections[0].questions[2].figures = [{ type: 'diagram', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>', alt: 'a square' }];
+  assert.deepEqual(validateSpec(ok).errors, []);
+  assert.deepEqual(validateSpec(ok).warnings, []);
+
+  const bad = example();
+  bad.sections[0].questions[0].figures = [
+    { type: 'image', src: '../secrets.png', alt: 'x' },
+    { type: 'image', src: '/etc/x.png', alt: 'x' },
+    { type: 'image', src: 'https://tracker.test/pixel.png', alt: 'x' },
+    { type: 'image', src: 'figures/ok.png' },
+    { type: 'image', src: 'figures/notes.txt', alt: 'x' },
+    { type: 'diagram', svg: '<script>alert(1)</script>', alt: 'x' },
+    { type: 'diagram', svg: '<svg/>', text: 'both' },
+    { type: 'diagram', mermaid: 'graph TD; a-->b' },
+    { type: 'table', columns: ['a', 'b'], rows: [['1']] },
+    { type: 'chart' },
+  ];
+  const { errors, warnings } = validateSpec(bad);
+  const has = (frag) => assert.ok(errors.some((e) => e.includes(frag)), `expected "${frag}" in:\n${errors.join('\n')}`);
+  has('figures[0].src: must stay inside the round folder');
+  has('figures[1].src: must be a path relative to the round folder');
+  has('figures[2].src: must be a path relative to the round folder');
+  has('figures[3].alt: required');
+  has('figures[4].src: must be one of');
+  has('figures[5].svg: must be SVG markup');
+  has('figures[6]: a diagram needs exactly one of svg');
+  has('figures[7].mermaid: Mermaid cannot render here');
+  has('figures[8].rows[0]: has 1 cells; the header has 2');
+  has('figures[9].type: must be one of');
+  assert.ok(warnings.some((w) => w.includes('10 figures')));
+});
+
+test('figures: an image must be a real file inside the round folder, under the size cap', () => {
+  const dir = formDir(withImage());
+  const errorsOf = (r) => (r.events[0].errors || []).join('\n');
+  let r = cli('validate', dir);
+  assert.equal(r.code, 1);
+  assert.match(errorsOf(r), /figures\[1\] "figures\/dialog\.png": no such file/);
+
+  const elsewhere = formDir();
+  fs.writeFileSync(path.join(elsewhere, 'dialog.png'), PNG);
+  fs.symlinkSync(elsewhere, path.join(dir, 'figures'));
+  r = cli('validate', dir);
+  assert.equal(r.code, 1);
+  assert.match(errorsOf(r), /resolves outside the round folder/, 'a symlinked folder cannot pull in outside files');
+
+  fs.unlinkSync(path.join(dir, 'figures'));
+  fs.mkdirSync(path.join(dir, 'figures'));
+  fs.writeFileSync(path.join(dir, 'figures', 'dialog.png'), Buffer.alloc(6 * 1048576));
+  r = cli('validate', dir);
+  assert.equal(r.code, 1);
+  assert.match(errorsOf(r), /over 5 MB/);
+
+  fs.writeFileSync(path.join(dir, 'figures', 'dialog.png'), PNG);
+  r = cli('validate', dir);
+  assert.equal(r.code, 0, r.stderr);
+});
+
+test('figures: serve and build inline the image; reask carries it into the next round', async (t) => {
+  const spec = withImage();
+  const root = formDir(spec);
+  const dir = path.join(root, 'round-1');
+  fs.mkdirSync(path.join(dir, 'figures'), { recursive: true });
+  fs.renameSync(path.join(root, 'questions.json'), path.join(dir, 'questions.json'));
+  fs.writeFileSync(path.join(dir, 'figures', 'dialog.png'), PNG);
+  const dataUrl = `data:image/png;base64,${PNG.toString('base64')}`;
+
+  const srv = serve(dir, '--timeout-min', '2');
+  t.after(() => srv.child.kill('SIGKILL'));
+  const ready = await srv.ready;
+  const res = await request(ready.port, { path: '/api/spec', headers: { 'x-form-token': new URL(ready.url).searchParams.get('t') } });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.spec.sections[0].questions[0].figures[1].dataUrl, dataUrl, 'the page gets the bytes, never a path to fetch');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'questions.json'), 'utf8')).sections[0].questions[0].figures[1].dataUrl, undefined, 'questions.json is not rewritten');
+  srv.child.kill('SIGTERM');
+  await srv.exited;
+
+  const out = path.join(root, 'offline.html');
+  assert.equal(cli('build', dir, '--out', out).code, 0);
+  assert.ok(fs.readFileSync(out, 'utf8').includes(dataUrl), 'the offline copy carries the image');
+
+  const sub = blankSubmission(spec);
+  sub.answers['soft-deleted'] = { status: 'skipped' };
+  const { doc } = await finalize(spec, sub, { mode: 'served' });
+  fs.writeFileSync(path.join(dir, 'answers.json'), JSON.stringify(doc));
+  const r = cli('reask', dir);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.events[0].figures, 1);
+  assert.ok(fs.readFileSync(path.join(root, 'round-2', 'figures', 'dialog.png')).equals(PNG), 'the image travels with its question');
+  assert.equal(cli('validate', path.join(root, 'round-2')).code, 0);
+});
+
+test('validate warns on long-winded text, but never on the number of questions', () => {
+  const spec = example();
+  const q = spec.sections[0].questions[0];
+  q.context = 'x'.repeat(800);
+  q.why = 'y'.repeat(300);
+  spec.summary = 'z'.repeat(700);
+  for (let i = 0; i < 20; i += 1) spec.sections[1].questions.push({ id: `extra-${i}`, type: 'text', title: `Extra ${i}?` });
+  const { errors, warnings } = validateSpec(spec);
+  assert.deepEqual(errors, []);
+  const has = (frag) => assert.ok(warnings.some((w) => w.includes(frag)), `expected "${frag}" in:\n${warnings.join('\n')}`);
+  has('context: 800 characters');
+  has('why: 300 characters');
+  has('$.summary: 700 characters');
+  assert.ok(!warnings.some((w) => w.startsWith('$.sections:')), `27 essential questions are 27 questions, not a warning:\n${warnings.join('\n')}`);
+});
+
+// ---------------------------------------------------------------- keeping the grill out of git
+
+function gitRepo(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'decision-form-git-'));
+  tmpDirs.push(dir);
+  const r = spawnSync('git', ['init', '-q', dir], { encoding: 'utf8' });
+  if (r.error || r.status !== 0) { t.skip('git not available'); return null; }
+  return fs.realpathSync(dir);
+}
+
+test('exclude keeps the grill out of git through the local exclude file, once', (t) => {
+  const repo = gitRepo(t);
+  if (!repo) return;
+  const run = (...args) => {
+    const r = spawnSync(process.execPath, [SCRIPT, ...args], { cwd: repo, encoding: 'utf8' });
+    return { code: r.status, events: r.stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)), stderr: r.stderr };
+  };
+  const round = path.join(repo, 'docs', 'plans', 'csv-export-grill', 'round-1');
+  fs.mkdirSync(round, { recursive: true });
+  fs.writeFileSync(path.join(round, 'questions.json'), JSON.stringify(example()));
+  let v = run('validate', round);
+  assert.equal(v.code, 0, v.stderr);
+  assert.ok(v.events[0].warnings.some((w) => w.startsWith('privacy:') && w.includes('exclude docs/plans/csv-export-grill docs/plans/csv-export-grill.md')), v.events[0].warnings.join('\n'));
+
+  const r = run('exclude', 'docs/plans/csv-export-grill', 'docs/plans/csv-export-grill.md');
+  assert.equal(r.code, 0, r.stderr);
+  const excludeFile = path.join(repo, '.git', 'info', 'exclude');
+  assert.equal(r.events[0].file, excludeFile, 'the local exclude file, not .gitignore');
+  assert.deepEqual(r.events[0].added, ['/docs/plans/csv-export-grill', '/docs/plans/csv-export-grill.md']);
+  assert.ok(!fs.existsSync(path.join(repo, '.gitignore')), 'no tracked file changes');
+  assert.deepEqual(run('exclude', 'docs/plans/csv-export-grill', 'docs/plans/csv-export-grill.md').events[0].added, []);
+  assert.equal(fs.readFileSync(excludeFile, 'utf8').split('\n').filter((l) => l === '/docs/plans/csv-export-grill').length, 1, 'idempotent');
+
+  fs.writeFileSync(path.join(repo, 'docs', 'plans', 'csv-export-grill.md'), '# Grill');
+  fs.writeFileSync(path.join(round, 'answers.json'), '{}');
+  fs.writeFileSync(path.join(repo, 'docs', 'plans', 'csv-export.md'), '# Plan');
+  fs.writeFileSync(path.join(repo, 'docs', 'plans', 'other-csv-export-grill.md'), '# Another feature');
+  const status = spawnSync('git', ['status', '--porcelain', '--untracked-files=all'], { cwd: repo, encoding: 'utf8' }).stdout;
+  assert.match(status, /docs\/plans\/csv-export\.md/, 'the plan stays committable');
+  assert.match(status, /docs\/plans\/other-csv-export-grill\.md/, 'only the named paths are excluded');
+  assert.ok(!/csv-export-grill(\.md|\/)/.test(status.replace(/other-csv-export-grill\.md/, '')), `grill files are ignored:\n${status}`);
+  v = run('validate', round);
+  assert.ok(!v.events[0].warnings.some((w) => w.startsWith('privacy:')), 'no privacy warning once excluded');
+
+  fs.writeFileSync(path.join(repo, 'docs', 'plans', 'old-grill.md'), '# Committed before this change');
+  spawnSync('git', ['add', 'docs/plans/old-grill.md'], { cwd: repo });
+  const tracked = run('exclude', 'docs/plans/old-grill.md');
+  assert.deepEqual(tracked.events[0].tracked, ['docs/plans/old-grill.md'], 'an already-tracked record is reported');
+  assert.match(tracked.stderr, /Tell the owner/);
+
+  assert.equal(run('exclude', 'docs/plans/x-grill', os.tmpdir()).code, 1, 'a path outside the repo is refused');
+  const loose = cli('exclude', formDir());
+  assert.equal(loose.code, 0);
+  assert.equal(loose.events[0].git, false, 'outside any repo there is nothing to exclude');
+});
+
 test('implement ships an identical copy', (t) => {
   const r = spawnSync('python3', [path.join(ROOT, 'tools', 'sync_shared_scripts.py'), '--check'], { encoding: 'utf8' });
   if (r.error) return t.skip('python3 not available; run tools/sync_shared_scripts.py --check elsewhere');

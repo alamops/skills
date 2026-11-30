@@ -1,0 +1,6 @@
+{
+  "name": "teamspace",
+  "private": true,
+  "scripts": { "test": "jest", "dev": "next dev" },
+  "dependencies": { "next": "14.2.3", "@prisma/client": "5.14.0", "resend": "3.2.0" }
+}
