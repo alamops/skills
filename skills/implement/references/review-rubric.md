@@ -14,9 +14,10 @@ For every finding, give:
 - `file:line`;
 - the mechanism;
 - a **concrete scenario**: who does what, in which state, and what goes wrong;
-- a concrete fix.
+- a concrete fix;
+- above nit, a **Siblings checked** line: each other path that writes or reads the same value or reaches the same action, marked ✔ handled, ✘ same bug, or n/a. ✘ siblings are part of this finding, so the fix covers them.
 
-If you can't build a scenario, list it as a question instead. At the top of your report, state which rubric you used.
+If you can't build a scenario, list it as a question instead. A race or ordering finding is must-fix only after you trace every guard that runs before the racy line (claims, locks, "already running" checks) and show a production sequence that passes them all. Otherwise rate it should-fix and state the open question. At the top of your report, state which rubric you used.
 
 A nit is polish: naming, wording, style. If your scenario has a user reaching the bug and seeing the wrong dialog or screen, seeing someone else's data, or losing work, it's a defect, usually must-fix. Never rate it nit or "optional".
 
@@ -31,6 +32,8 @@ Walk every changed file and check each of the following.
 - **Inputs.** Are options and arguments honored, or accepted and ignored?
 - **Failed lookups.** For each decision that rests on a lookup, what happens when it fails or the data isn't loaded? "Unknown" must not take the branch that stops, deletes or signs out.
 - **Rule order.** In each first-match list (early returns, `switch`), does every case the plan or spec names reach its own rule, or return early on one above it?
+- **Every exit of an action with many.** Stop, cancel and settle often leave through many paths: running, paused, held, waiting on an armed retry, mid-retry, a failed spawn, a boot-time swap. When one exit is wrong, list every exit in the finding as a table (path, file:line, records today, should record), so the fix covers them all.
+- **New entities and axes.** For a new kind of task, job or record, walk it through every existing mechanism of its kind: Stop, Retry, Restart, archive and unarchive, delete, boot reconcile, and every retry, hold and pause path. For a new input that now changes a default, check every stored copy of the value it governs: profiles, templates, a form's remembered choice, duplicates, imports, moves between kinds. Start from the plan's lifecycle matrices and axis tables, and check they're complete. These bugs live in old code the diff didn't touch.
 
 **1. Wiring and claims**
 - **Production callers.** Every new export, route, job type, message type, config key and metric needs a caller outside its own file, outside barrel re-exports, and outside tests, and that caller must be reachable from a real entry point. Show the grep. Code that only its own tests call is a must-fix.
