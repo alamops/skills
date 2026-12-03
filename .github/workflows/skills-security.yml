@@ -1,0 +1,72 @@
+name: Skill security scan
+
+# Runs Snyk Agent Scan, the scanner behind the audits skills.sh shows on every
+# install, and fails where skills.sh would show FAIL. Medium risks become
+# warnings on the pull request. See tools/skill_security_scan.py for the policy.
+#
+# Needs a SNYK_TOKEN repository secret (https://app.snyk.io/account). The free
+# tier has a daily scan limit, so this runs only when skills change, on main,
+# weekly (Snyk's model changes even when the skills don't), and on demand.
+
+on:
+  pull_request:
+    paths:
+      - "skills/**"
+      - "tools/skill_security_scan.py"
+      - ".github/workflows/skills-security.yml"
+  push:
+    branches: [main]
+    paths:
+      - "skills/**"
+      - "tools/skill_security_scan.py"
+      - ".github/workflows/skills-security.yml"
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  snyk-agent-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+      EVENT_NAME: ${{ github.event_name }}
+      FROM_FORK: ${{ github.event.pull_request.head.repo.fork }}
+    steps:
+      - name: Check for SNYK_TOKEN
+        id: token
+        run: |
+          if [ -n "$SNYK_TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "pull_request" ] && [ "$FROM_FORK" = "true" ]; then
+            echo "::notice::Skill security scan skipped: pull requests from forks don't receive repository secrets."
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Add a SNYK_TOKEN repository secret (Settings > Secrets and variables > Actions). Get the token at https://app.snyk.io/account."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.token.outputs.present == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.token.outputs.present == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Install Snyk Agent Scan
+        if: steps.token.outputs.present == 'true'
+        run: python -m pip install --disable-pip-version-check snyk-agent-scan==0.7.2
+
+      - name: Scan skills
+        if: steps.token.outputs.present == 'true'
+        run: python tools/skill_security_scan.py skills
