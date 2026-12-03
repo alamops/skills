@@ -89,9 +89,9 @@ python3 scripts/quality_gates.py hygiene --repo <repo> --base <base-sha> --head 
 
 Every hit is a **lead, not a finding**. Confirm it against the code, then report it in your own words with a scenario, or drop it. Hand the output to every pass below. If Python isn't available, run the same searches by hand.
 
-**Small change.** One pass, yourself, through every dimension in §5.
+**Small change.** One pass, yourself, through every dimension in §5, including the interaction walk below when the change adds a new entity or axis.
 
-**Large change.** Roughly more than 1,500 changed lines, several subsystems, a trust-sensitive surface, or infrastructure. Run parallel agents, spawned in one message, each reading the same pinned worktree. On Claude Code, use `general-purpose` agents briefed to be strictly read-only. A search-only agent type is built to locate code, not to audit it, so it misses what this needs. There are two kinds of pass, and you need both:
+**Large change.** Roughly more than 1,500 changed lines, several subsystems, a trust-sensitive surface, or infrastructure. Run parallel agents, spawned in one message, each reading the same pinned worktree. On Claude Code, use `general-purpose` agents briefed to be strictly read-only. A search-only agent type is built to locate code, not to audit it, so it misses what this needs. There are three kinds of pass. Every large review needs the first two, and the third whenever the change adds a new entity or axis:
 
 **Dimension passes** cut across the whole diff, one concern each:
 
@@ -118,13 +118,22 @@ Each correctness pass also reads **every changed hunk** in its area and asks §5
 
 **Size correctness passes by changed lines, not by subsystem.** Keep each one to roughly 1,500 changed lines of logic. Split a big subsystem by file group, and give a single huge file to its own pass. A reviewer given a 300-line diff tends to catch these line-level bugs. Given 5,000 lines, it skims, and these are the bugs it drops first. Tests, fixtures and docs go to the pass that owns the code they cover, so it can check them against that code.
 
+**Count before you brief.** Measure the changed logic lines (`git diff --numstat`, leaving out tests, fixtures, docs and generated files). You need at least that number divided by 1,500 correctness passes, rounded up, on top of the dimension and interaction passes. Write both numbers in the report header. Six passes in total over 7,800 logic lines feels thorough and isn't. In one build reviewed that way, the third review round found 14 defects in code the first round had already read.
+
+**Interaction passes** go one new entity or one new axis at a time. A new entity is a new kind of thing that lives among existing ones: a new task kind, a child record, a new job type. A new axis is a new input that now changes a default: a sign-in class, a tier, a region. Each pass lists the existing mechanisms the new thing meets, read from the repo's lifecycle docs and state machine, not from the diff, and walks each pairing end to end:
+
+- for an entity: Stop, Retry, Restart, archive and unarchive, delete, boot reconcile, and every retry, hold and pause path the codebase already has;
+- for an axis: every stored copy of the value the axis governs, such as the record, profiles, templates, a form's remembered choice, duplicates, imports and moves between kinds, in both directions.
+
+If the plan has a lifecycle matrix or an axis table, start from it, and check it's complete. Interaction bugs need two subsystems in view at once, so a dimension pass and a per-subsystem correctness pass each see half of one and pass it. They're also where the old code the diff didn't touch breaks.
+
 Each brief carries:
 
 - the base and head SHAs;
 - the intent and the claims list;
 - the repo standards you found, with paths;
 - the gate output;
-- the reference for a dimension pass (by absolute path, which the agent reads itself), or the subsystem's directories and the flows to walk for a correctness pass;
+- the reference for a dimension pass (by absolute path, which the agent reads itself), the subsystem's directories and the flows to walk for a correctness pass, or the new entity or axis and the existing mechanisms it meets (with their files) for an interaction pass;
 - the output format: findings with file:line, mechanism, scenario and fix, plus a list of what it couldn't verify;
 - the boundary: read-only, and its own dimension or subsystem only.
 
@@ -149,6 +158,9 @@ When an earlier review exists, the re-review has two jobs, in this order. The ea
 
 **2. Review what the fix round introduced.** Fix rounds go wrong in predictable ways. Check each:
 
+- **A fix that changed what a state means.** The fix changed when a field is written, what a state means, or who may read it. Grep every reader of that field and its accessors, and check each still holds. Fixes that change shared state are where the next round's findings come from: a payload trimmed of archived items that unarchive still needed, a refusal tightened until it blocks a valid retry, a settle moved earlier that now races the retry it used to follow.
+- **A test deleted or rewritten along with its rule.** For each test the fix round removed or rewrote, find the test that now pins the rule it pinned. If there isn't one, check the rule still holds at the head. A fix that removes the test is the fix most likely to break the rule unnoticed.
+- **One exit fixed of many.** If the finding's exit table has a row the fix didn't change, the finding is *partial*.
 - **A new path around the guard.** The fix established an invariant on the main path, and a new short-cut, retry, follow-up job or fallback reaches the same action without passing through it.
 - **Checked data stored where the checked party can write.** The fix validates an artifact, then stores it or reloads it from a location the untrusted party controls.
 - **The anti-pattern returns on a new entity.** The review removed it for one entity, and the fix round reintroduces it for a new one, such as raw state writes for a new lifecycle when the old ones moved behind a transition table.
@@ -174,6 +186,8 @@ Before the checklists, walk each user flow the change touches from start to fini
 - **Command sequences.** Does a command still work after another command ran on the same version, for example skip then run?
 - **Gates.** Does every gate that closes have a path that reopens it?
 - **Inputs.** Are options and arguments honored, or accepted and ignored?
+- **Every exit of an action with many.** Stop, cancel and settle often leave through many paths: running, paused, held by a background process, waiting on an armed retry, mid-retry, a failed spawn, a boot-time swap. When you find a defect on one exit, list every exit in a table in the finding: path, file:line, what it records today, what it should record. The fix round fixes the table, not the row. Report one exit at a time and each round finds the next one.
+- **New entities and axes.** Walk the interaction pairings from §3's interaction passes, even on a small change.
 
 These are the feature's own bugs. No cross-cutting checklist owns them, and they are what the author most needs to hear.
 
@@ -372,6 +386,7 @@ Severity follows **consequence**, not how dramatic the code looks.
 
 **Calibrate before you publish.**
 
+- **Prove reachability before must-fix.** A race or ordering finding is a must-fix only after you trace every guard that runs before the racy line (claims, locks, "is it already running" checks, start-time refusals) and show a production sequence that gets past all of them. If you can't, rate it should-fix and state the open question. A must-fix that turns out unreachable costs a whole fix round, and the fix may open a real race of its own.
 - **A defect is never a nit.** Nits are polish: naming, wording, style, a comment. If you can write a scenario where a user can reach the bug and sees the wrong dialog or screen, sees someone else's data, or loses work, it's a defect on a reachable path, and the table rates it (usually must-fix). Don't call it "optional". The urge to downgrade usually comes from a small diff or a finding found late, and neither changes what the user sees.
 - **Frequency decides the tier.** Ask how often each must-fix fires in the configuration the change will actually run in. "Every deploy" or "every request" moves it up to blocker. "Only if two unlikely things coincide" moves it down to should-fix.
 - **Re-check a long must-fix list.** If the list runs past about 15, reconsider each item. A long list hides the few that matter, and authors stop trusting the tiers.
@@ -382,6 +397,8 @@ Put questions only the author can answer in their own numbered **Questions** lis
 ## 7. Finding format
 
 Give each finding an ID by severity: `B1`, `M1`, `S1`, `N1`. IDs let a fix round and a re-review refer to findings exactly. Anywhere outside the review, cite the ID **and** the title together, never a bare number. If the codebase or its spec already uses IDs of the same shape (trigger `M1`, acceptance `S2`), prefix yours with `R-`, as in `R-M1`, so nobody confuses a finding with a spec item.
+
+**Every finding above nit lists the siblings you checked.** A *Siblings checked* line names each other path that writes or reads the same value, or reaches the same action, marked ✔ handled, ✘ same bug, or n/a. ✘ siblings belong to this finding: same mechanism, same fix, listed so the fix covers all of them. A finding without the line gets fixed at the one site it names, and the next round finds the rest: a value fixed on tasks, then on profiles a round later, then on the launch form a round after that.
 
 **One defect per ID.** Each finding names one mechanism with one fix. The exception is a single table finding that lists unwired items or unbacked claims of the same kind. Three defects bundled under one ID become one fix-round task that gets one-third done and marked fixed.
 
@@ -395,6 +412,8 @@ Give each finding an ID by severity: `B1`, `M1`, `S1`, `N1`. IDs let a fix round
 breaks, if one exists.>
 
 Scenario: <who does what, in which state → what goes wrong, concretely>.
+
+Siblings checked: <other path> ✔ / <other path> ✘ same bug / <other path> n/a.
 
 Fix: <the concrete change, and the test that would prove it>.
 ```
@@ -415,6 +434,9 @@ Scenario: a guest attaches their own document to a folder an admin owns; the adm
 exports the folder; the guest's document is exported under the admin's permissions,
 including fields the guest's role must never see.
 
+Siblings checked: `print.ts:44` ✘ same lookup; `share.ts:70` ✔ filters by document id;
+bulk export ✘ calls the same `authorize()`.
+
 Fix: filter the lookup by the document under export, and make folder-wide actions
 check each document's own permissions instead of inheriting the caller's. Add a test
 where one folder holds documents from two owners with different roles.
@@ -431,6 +453,9 @@ across network latency, which blocks every other writer to those rows.
 Scenario: the fourth row hits a lock timeout after the first three webhooks were
 delivered; rollback; the next tick delivers those three again.
 
+Siblings checked: `retry-dispatch.ts:22` ✘ same batch transaction; `digest.ts` n/a,
+no external call.
+
 Fix: one short transaction per row (claim → commit → call → record), stop at the
 first failure within a sequence, and add a max-attempts dead state.
 ```
@@ -439,7 +464,7 @@ first failure within a sequence, and add a max-attempts dead state.
 
 1. **Identify and pin the target** (§1). If it's unclear, ask once.
 2. **Gather intent, the contract, the repo's rules, and the claims** (§2).
-3. **Run the gates and size the review** (§3): one pass, or parallel dimension and correctness passes.
+3. **Run the gates and size the review** (§3): one pass, or parallel dimension, correctness and interaction passes, with the correctness pass count taken from the line count.
 4. **Re-review first**, if an earlier review exists (§4).
 5. **Walk every changed file** through §5, and trace blast radius for every meaningful change.
 6. **Merge and verify.** Dedupe, re-verify every blocker and must-fix by hand, and drop what doesn't hold.
@@ -453,6 +478,8 @@ Review progress:
 - [ ] Intent, contract (spec/plan location), repo rules, and claims gathered
 - [ ] Gates run (wiring, hygiene); every lead confirmed or dropped
 - [ ] Earlier review scored (re-reviews only)
+- [ ] Correctness passes ≥ changed logic lines ÷ 1,500, counted before briefing (… lines → … passes)
+- [ ] Interaction pass per new entity or axis (entities: …; axes: …), or none added
 - [ ] All changed files reviewed (dimension passes: …; correctness passes: …)
 - [ ] Every changed hunk asked the *Line by line* questions (awaits, out-of-order writes, queue scope, releases, rollbacks, windows, keys, branches, input transforms, failed lookups, rule order, local copies of shared state)
 - [ ] Wiring checked (new exports → production callers; objective outputs → production path)
@@ -463,7 +490,8 @@ Review progress:
 - [ ] Client & platform checks (if app screens, permissions, background work or deep links are in the diff)
 - [ ] Infra/runbook checks (if in the diff)
 - [ ] Blast radius traced
-- [ ] Every blocker / must-fix re-verified by hand
+- [ ] Every finding above nit has its *Siblings checked* line; every many-exit finding has its exit table
+- [ ] Every blocker / must-fix re-verified by hand; every race or ordering must-fix traced past each guard before it
 - [ ] Severities calibrated: no finding with a user-visible scenario rated nit
 - [ ] Report written
 ```
@@ -474,7 +502,8 @@ Review progress:
 ## Review: <PR / branch / change, in plain words>
 
 Reviewed at head `<sha>` against `<base>` at `<sha>`. <How: one pass, or N
-read-only passes (names)>. <What was re-verified by hand>. <What was not run:
+read-only passes (names); for a large change, the changed logic lines and the
+correctness pass count they called for>. <What was re-verified by hand>. <What was not run:
 CI, migrations, plan/apply, the e2e suite>.
 
 **Does:**

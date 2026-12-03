@@ -95,24 +95,29 @@ These are off the table, in every round, for every agent:
 
 If one of these is genuinely correct (the test covers a feature that was intentionally removed), it's a decision the report states and justifies — not something that happens quietly in a fix round.
 
-**Fixing a review finding** carries six extra obligations. Each one guards against a way review fixes have gone wrong before:
+**Fixing a review finding** carries extra obligations. Each one guards against a way review fixes have gone wrong before:
+
+- **A finding map before any edit.** List each finding by ID and title, with the cluster or agent that fixes it and its regression test. For each finding, grep the class (every writer of the same value, every exit of the same action) and give each site the grep finds its own row, including code this round adds. Rounds that skip the map fix the instance each finding names, and the next review finds the sibling.
 
 - **A regression test that is red for the bug.** Write the test first, and run it against the code the review read. It must fail *on its assertion*, describing the bug. A test that fails at the old commit only because it imports a module or calls a route the fix adds proves nothing. Write it against behavior that exists on both sides of the fix, and record the red output.
 - **Tested where the bug lives.** The test drives the surface where the bug showed: the screen, the route, the job. If the bug was a screen calling a shared hook wrongly, a test of the hook alone stays green with the screen still broken. A fix that adds wiring, such as a reset registered on sign-out, gets a test through the entry point that triggers it.
 - **The whole state machine you touched.** When the finding was one transition of a dialog, gate or flow, list every transition (open, each action, closing by itself, back from Settings, remount) and check each after the fix. Fixing one transition changes the state the others run in.
 - **Every path into the guarded action, including the new ones.** If the finding was "this path skips the check", list every path into that action after the fix. The paths the fix itself adds count too: a retry, a follow-up job, a short-cut for already-validated input. That's where the same hole most often reopens. If the fix validates something an untrusted party produced, store the validated copy where that party can't write.
-- **The class, not the instance.** Grep for the pattern behind the finding (an unscoped lookup, a raw state write, an optional config fallback, a missing cleanup) and fix every site. That includes code this round is adding.
+- **The class, not the instance.** Grep for the pattern behind the finding (an unscoped lookup, a raw state write, an optional config fallback, a missing cleanup) and fix every site. That includes code this round is adding. When the finding is one exit of an action with many, such as one way a Stop can land, list every exit and what each must record, and fix the whole table.
+- **Every reader of a state the fix changes.** A fix that changes what a state means, when it's written, or who may read it lists every reader (grep the field and its accessors) and says why each still holds. Add a regression test for the reader most likely to break. Fixes to shared state are where the next round's findings come from.
+- **No test deleted without its replacement.** If the fix deletes or rewrites a test, name the rule it pinned and the test that pins it now. If nothing does, ask first: the rule is about to go unguarded.
+- **Reachable before you spend a round on it.** For a race or ordering finding, check that a production sequence gets past every guard in front of the racy line (claims, locks, "already running" checks). If none does, send it back to the reviewer as a question rather than fixing a race that can't happen, and maybe opening one that can.
 - **Partial is partial.** If the fix closes the cited path but not a sibling, report it as partial, and say what remains.
 
 ## 6. Re-run and loop
 
-After each fix round, re-run the **whole** suite, not just the tests that failed — fixes break neighbors. Loop: triage → fix → re-run.
+After each fix round, re-run the **whole** suite, not just the tests that failed — fixes break neighbors. The run that counts comes after the round's last edit. If you fixed two more things after the full run, run it all again. A rerun of only the touched files is reported as exactly that, never as green. Loop: triage → fix → re-run.
 
 **Cap it at three rounds**, then stop and check in with the user, reporting the remaining failures with evidence and what you tried. A loop that keeps going past the point of progress burns time and tends to drift toward exactly the shortcuts listed above.
 
 ## 7. Report
 
-Write it from the final run, at the final commit. Don't reuse numbers from an earlier round. If a PR description or a doc quotes test counts or lists fixes, update it to match before you hand back.
+Write it from the final run, at the final commit. Don't reuse numbers from an earlier round. If a PR description or a doc quotes test counts or lists fixes, update it to match before you hand back. The same goes for the plan's record and any doc whose behavior a fix changed: refresh them from the diff in this round, so the next review doesn't open with findings about stale docs.
 
 - **Final result per layer** — the command used, pass/fail/skip counts, and the static gates CI runs. If e2e was skipped (by flag, or because some step couldn't be automated), say so and why. If a layer ran without its dependencies, report it as not run.
 - **Rounds** — how many, and what each fixed.
