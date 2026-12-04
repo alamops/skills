@@ -21,6 +21,11 @@ Every other risk is a warning: printed, annotated, and listed in the step
 summary, without failing the run. Exit 2 means the scan couldn't run at all
 (no SNYK_TOKEN, scanner missing, unreadable output).
 
+One scan error is a warning instead: Snyk's free-tier daily usage limit. The
+run passes with a NOT SCANNED verdict, a warning annotation and a note in the
+step summary, so an exhausted quota doesn't turn every pull request red. The
+next push to main, the weekly run or a re-run of the job scans again.
+
 Needs `pip install snyk-agent-scan` (Python 3.10+) and a SNYK_TOKEN from
 https://app.snyk.io/account. The scanner sends each skill's files to Snyk's
 analysis API.
@@ -70,13 +75,20 @@ def gh_escape(text):
 
 def rel(path):
     try:
-        return str(Path(path).resolve().relative_to(ROOT))
+        return str(Path(path).expanduser().resolve().relative_to(ROOT))
     except (ValueError, OSError):
         return str(path)
 
 
 SCANNER = "snyk-agent-scan"
 SKILLS_DIR = ROOT / "skills"
+QUOTA_MARKER = "daily usage limit reached"
+QUOTA_NOTE = ("Snyk's daily usage limit was reached, so these skills weren't scanned. Re-run this job "
+              "after the limit resets; the next push to main and the weekly run scan again.")
+
+
+def is_quota(message):
+    return QUOTA_MARKER in str(message).lower()
 
 
 def run_scan():
@@ -89,31 +101,40 @@ def run_scan():
     proc = subprocess.run([exe, "scan", "--json", str(SKILLS_DIR)], capture_output=True, text=True, timeout=1800)
     if proc.stderr.strip():
         print(proc.stderr.strip(), file=sys.stderr)
+    if not proc.stdout.strip() and is_quota(proc.stderr):
+        return None  # quota spent before any result: judged as NOT SCANNED, not as an error
     if proc.returncode != 0 or not proc.stdout.strip():
         print(f"error: the scanner exited {proc.returncode} without a result "
-              "(an invalid SNYK_TOKEN or the free tier's daily limit are the usual causes)", file=sys.stderr)
+              "(an invalid or expired SNYK_TOKEN is the usual cause)", file=sys.stderr)
         sys.exit(2)
     return proc.stdout
 
 
 def judge(data):
-    """Return (rows, failures, warnings, errors) from the scanner's JSON."""
-    rows, failures, warnings, errors = [], [], [], []
+    """Return (rows, failures, warnings, errors, skipped) from the scanner's JSON.
+
+    skipped holds what Snyk's daily usage limit kept from being scanned.
+    """
+    rows, failures, warnings, errors, skipped = [], [], [], [], []
     paths = data.get("scan_path_responses")
     if not isinstance(paths, list):
         raise ValueError("no scan_path_responses in the scanner output")
     for path in paths:
         if path.get("error") and path["error"].get("is_failure", True):
-            errors.append((path.get("path", "?"), None, path["error"].get("message") or "scan failed"))
+            msg = path["error"].get("message") or "scan failed"
+            (skipped if is_quota(msg) else errors).append((rel(path.get("path", "?")), None, msg))
         for skill in path.get("skill_risks", []):
             name = skill.get("name", "?")
             skill_md = ROOT / "skills" / name / "SKILL.md"
             failed = bool(skill.get("error")) and skill["error"].get("is_failure", True)
+            quota = failed and is_quota(skill["error"].get("message"))
             if failed:
-                errors.append((rel(skill_md), None, f"{name}: {skill['error'].get('message') or 'scan failed'}"))
+                msg = f"{name}: {skill['error'].get('message') or 'scan failed'}"
+                (skipped if quota else errors).append((rel(skill_md), None, msg))
             risks = {k: v for k, v in (skill.get("risk_indexes") or {}).items() if v}
             if not risks:
-                rows.append((name, "ERROR" if failed else "pass", "", "", rel(skill_md) if failed else ""))
+                result = "not scanned" if quota else "ERROR" if failed else "pass"
+                rows.append((name, result, "", "", rel(skill_md) if failed else ""))
             for risk, info in sorted(risks.items()):
                 if not info:
                     continue
@@ -128,28 +149,32 @@ def judge(data):
                 (failures if blocking else warnings).append(finding)
                 rows.append((name, "FAIL" if blocking else "warn", LABELS.get(risk, risk), score,
                              f"{where}:{line}" if line else where))
-    return rows, failures, warnings, errors
+    return rows, failures, warnings, errors, skipped
 
 
-def report(rows, failures, warnings, errors):
-    for level, items in (("error", errors), ("error", failures), ("warning", warnings)):
+def report(rows, failures, warnings, errors, skipped=()):
+    for level, items in (("error", errors), ("error", failures), ("warning", warnings), ("warning", skipped)):
         for where, line, msg in items:
             print(f"{level.upper():7} {where}{':' + str(line) if line else ''}  {msg}")
             if IN_ACTIONS:
-                loc = f"file={where}" + (f",line={line}" if line else "")
-                print(f"::{level} {loc}::{gh_escape(msg)}")
-    verdict = "FAIL" if failures or errors else "WARN" if warnings else "PASS"
+                loc = f"file={where}" + (f",line={line}" if line else "") if (ROOT / where).is_file() else ""
+                print(f"::{level}{' ' + loc if loc else ''}::{gh_escape(msg)}")
+    scanned = any(r[1] != "not scanned" for r in rows)
+    verdict = ("FAIL" if failures or errors else "NOT SCANNED" if skipped and not scanned
+               else "WARN" if warnings or skipped else "PASS")
     print(f"\nSnyk Agent Scan: {verdict} — {len(failures)} blocking, {len(warnings)} warning(s), "
-          f"{len(errors)} scan error(s)")
+          f"{len(errors)} scan error(s), {len(skipped)} not scanned (daily limit)")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
             f.write(f"## Snyk Agent Scan: {verdict}\n\n")
             f.write(f"{len(failures)} blocking, {len(warnings)} warning(s), {len(errors)} scan error(s). "
                     "Blocking = what skills.sh marks FAIL.\n\n")
+            if skipped:
+                f.write(f"> [!WARNING]\n> {QUOTA_NOTE}\n\n")
             if rows:
                 f.write("| Skill | Result | Risk | Score | Where |\n| --- | --- | --- | --- | --- |\n")
-                order = {"ERROR": 0, "FAIL": 1, "warn": 2, "pass": 3}
+                order = {"ERROR": 0, "FAIL": 1, "warn": 2, "not scanned": 3, "pass": 4}
                 for r in sorted(rows, key=lambda r: (order.get(r[1], 4), r[0])):
                     f.write("| " + " | ".join(str(c) for c in r) + " |\n")
             for where, _, msg in errors:
@@ -179,6 +204,8 @@ def main():
             print("error: SNYK_TOKEN isn't set; get one at https://app.snyk.io/account", file=sys.stderr)
             return 2
         raw = run_scan()
+        if raw is None:
+            return report([], [], [], [], [("skills", None, "Daily usage limit reached; nothing was scanned.")])
     try:
         data = json.loads(raw)
         return report(*judge(data))

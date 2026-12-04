@@ -481,7 +481,7 @@ read -s SNYK_TOKEN && export SNYK_TOKEN          # paste the token; keeps it out
 python3 tools/skill_security_scan.py             # the audit skills.sh shows on install
 ```
 
-The security scan fails on what skills.sh marks FAIL: prompt injection, suspicious URLs, malicious code, secrets, insecure credential handling or unverifiable dependencies at any score, and anything else scored High (600+). Medium risks, such as reading PR text in `code-review`, show as warnings. The workflow needs a `SNYK_TOKEN` repository secret, from [app.snyk.io/account](https://app.snyk.io/account), and sends each skill's files to Snyk for analysis.
+The security scan fails on what skills.sh marks FAIL: prompt injection, suspicious URLs, malicious code, secrets, insecure credential handling or unverifiable dependencies at any score, and anything else scored High (600+). Medium risks, such as reading PR text in `code-review`, show as warnings. If Snyk's free-tier daily limit is used up, the check passes as NOT SCANNED with a warning, rather than failing; re-run it after the limit resets. The workflow needs a `SNYK_TOKEN` repository secret, from [app.snyk.io/account](https://app.snyk.io/account), and sends each skill's files to Snyk for analysis.
 
 ## License
 
