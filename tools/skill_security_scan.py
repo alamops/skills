@@ -147,6 +147,14 @@ def report(rows, failures, warnings, errors):
                     f.write("| " + " | ".join(str(c) for c in r) + " |\n")
             for where, _, msg in errors:
                 f.write(f"\n- Scan error in `{where}`: {msg}")
+            # Snyk's explanation for every finding, blocking first, so a WARN is as
+            # readable here as a FAIL without opening the log.
+            for title, items in (("Blocking findings", failures), ("Warnings", warnings)):
+                if items:
+                    f.write(f"\n### {title}\n\n")
+                    for where, line, msg in items:
+                        loc = f"{where}:{line}" if line else where
+                        f.write(f"- `{loc}`: {' '.join(msg.split())}\n")
             f.write("\n")
     return 1 if failures or errors else 0
 
