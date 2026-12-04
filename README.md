@@ -456,8 +456,9 @@ Skipping step 1 is possible (`rpg-persona` will ask you to define the persona in
 │   └── quality-gates/     # planted-defect fixture + test for scripts/quality_gates.py
 ├── tools/
 │   ├── sync_shared_scripts.py  # keeps shared scripts and references identical across the skills that bundle them
-│   └── validate_skills.py      # checks every SKILL.md against the spec and Claude's loaders
-├── .github/workflows/     # CI: skills-validate.yml on every PR and push to main
+│   ├── validate_skills.py      # checks every SKILL.md against the spec and Claude's loaders
+│   └── skill_security_scan.py  # runs Snyk Agent Scan and fails where skills.sh would show FAIL
+├── .github/workflows/     # CI: skills-validate.yml on every PR, skills-security.yml when skills change
 ├── LICENSE
 └── README.md
 ```
@@ -466,7 +467,7 @@ A single umbrella plugin (`alamops-skills`) bundles every folder under `skills/`
 
 ### Checks
 
-CI runs these on every pull request. Run them locally before pushing:
+CI runs two workflows. Run the same checks locally before pushing:
 
 ```sh
 pip install pyyaml skills-ref
@@ -474,7 +475,13 @@ python3 tools/validate_skills.py                 # SKILL.md format: frontmatter,
 for d in skills/*/; do agentskills validate "$d"; done   # the Agent Skills reference validator
 python3 tools/sync_shared_scripts.py --check     # shared files identical across skills
 python3 evals/quality-gates/test_quality_gates.py
+
+pip install snyk-agent-scan                      # Python 3.10+
+read -s SNYK_TOKEN && export SNYK_TOKEN          # paste the token; keeps it out of shell history
+python3 tools/skill_security_scan.py             # the audit skills.sh shows on install
 ```
+
+The security scan fails on what skills.sh marks FAIL: prompt injection, suspicious URLs, malicious code, secrets, insecure credential handling or unverifiable dependencies at any score, and anything else scored High (600+). Medium risks, such as reading PR text in `code-review`, show as warnings. The workflow needs a `SNYK_TOKEN` repository secret, from [app.snyk.io/account](https://app.snyk.io/account), and sends each skill's files to Snyk for analysis.
 
 ## License
 
