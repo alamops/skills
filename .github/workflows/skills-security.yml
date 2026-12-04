@@ -69,4 +69,4 @@ jobs:
 
       - name: Scan skills
         if: steps.token.outputs.present == 'true'
-        run: python tools/skill_security_scan.py skills
+        run: python tools/skill_security_scan.py

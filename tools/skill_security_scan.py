@@ -5,8 +5,11 @@ skills.sh shows Snyk's verdict on every published skill: PASS, WARN (medium
 risks) or FAIL (high or critical). This script runs the same scanner and
 applies the same split, so a pull request sees the verdict before users do.
 
-  SNYK_TOKEN=... python3 tools/skill_security_scan.py             # scan skills/
-  python3 tools/skill_security_scan.py --from-json scan.json      # re-judge a saved scan
+  python3 tools/skill_security_scan.py                  # scan skills/ (needs SNYK_TOKEN)
+  python3 tools/skill_security_scan.py --from-stdin < scan.json   # re-judge a saved scan
+
+It takes no paths or commands from its arguments: it always runs
+`snyk-agent-scan` from PATH over this repo's skills/ folder.
 
 Fails (exit 1) when any skill has:
   - a risk skills.sh rates high or critical, at any score: prompt injection,
@@ -72,14 +75,18 @@ def rel(path):
         return str(path)
 
 
-def run_scan(target, scanner):
-    exe = shutil.which(scanner)
+SCANNER = "snyk-agent-scan"
+SKILLS_DIR = ROOT / "skills"
+
+
+def run_scan():
+    exe = shutil.which(SCANNER)
     if not exe:
-        print(f"error: '{scanner}' not found; pip install snyk-agent-scan", file=sys.stderr)
+        print(f"error: '{SCANNER}' not found; pip install snyk-agent-scan", file=sys.stderr)
         sys.exit(2)
     # Without --ci the scanner never starts MCP servers and always exits 0 after a
     # scan, so the verdict below comes from the JSON alone.
-    proc = subprocess.run([exe, "scan", "--json", str(target)], capture_output=True, text=True, timeout=1800)
+    proc = subprocess.run([exe, "scan", "--json", str(SKILLS_DIR)], capture_output=True, text=True, timeout=1800)
     if proc.stderr.strip():
         print(proc.stderr.strip(), file=sys.stderr)
     if proc.returncode != 0 or not proc.stdout.strip():
@@ -161,21 +168,17 @@ def report(rows, failures, warnings, errors):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("target", nargs="?", default=str(ROOT / "skills"), help="skills folder or SKILL.md (default: skills/)")
-    ap.add_argument("--from-json", help="judge a saved scanner JSON instead of scanning")
-    ap.add_argument("--save-json", help="also write the scanner's raw JSON here")
-    ap.add_argument("--scanner", default="snyk-agent-scan", help="scanner command (default: snyk-agent-scan)")
+    ap.add_argument("--from-stdin", action="store_true",
+                    help="judge a saved scanner JSON read from stdin instead of scanning")
     args = ap.parse_args()
 
-    if args.from_json:
-        raw = Path(args.from_json).read_text(encoding="utf-8")
+    if args.from_stdin:
+        raw = sys.stdin.read()
     else:
         if not os.environ.get("SNYK_TOKEN"):
             print("error: SNYK_TOKEN isn't set; get one at https://app.snyk.io/account", file=sys.stderr)
             return 2
-        raw = run_scan(args.target, args.scanner)
-    if args.save_json:
-        Path(args.save_json).write_text(raw, encoding="utf-8")
+        raw = run_scan()
     try:
         data = json.loads(raw)
         return report(*judge(data))
