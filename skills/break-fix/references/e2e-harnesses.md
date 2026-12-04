@@ -37,7 +37,7 @@ Then read, in this order, because these are what make a new test fit in:
 
 1. **The run command** — `package.json` scripts (`test:e2e`, `e2e`), `Makefile`, CI workflow. The CI workflow is the most reliable source: it shows the *complete* recipe including services and env vars.
 2. **One existing test, end to end.** Its selector convention (`data-testid`? roles? text?), how it authenticates, how it seeds data, what it asserts on.
-3. **Fixtures / setup files** — `global-setup`, `beforeEach` hooks, custom commands, factories, `storageState` files. Reuse these instead of writing your own login flow.
+3. **Fixtures / setup files** — `global-setup`, `beforeEach` hooks, custom commands, factories, `storageState` files. Reuse these instead of writing your own login flow. Refer to a `storageState` file by its path and never print or paste its contents: it holds live session cookies and tokens.
 4. **How the app is started for tests** — `webServer` in the Playwright config, a compose file, a CI service block.
 
 ## Playwright

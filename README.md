@@ -455,12 +455,26 @@ Skipping step 1 is possible (`rpg-persona` will ask you to define the persona in
 │   │   └── trigger_eval.json
 │   └── quality-gates/     # planted-defect fixture + test for scripts/quality_gates.py
 ├── tools/
-│   └── sync_shared_scripts.py  # keeps shared scripts and references identical across the skills that bundle them
+│   ├── sync_shared_scripts.py  # keeps shared scripts and references identical across the skills that bundle them
+│   └── validate_skills.py      # checks every SKILL.md against the spec and Claude's loaders
+├── .github/workflows/     # CI: skills-validate.yml on every PR and push to main
 ├── LICENSE
 └── README.md
 ```
 
 A single umbrella plugin (`alamops-skills`) bundles every folder under `skills/`. Adding a new skill is one operation — drop a new folder in `skills/`, and both delivery channels pick it up.
+
+### Checks
+
+CI runs these on every pull request. Run them locally before pushing:
+
+```sh
+pip install pyyaml skills-ref
+python3 tools/validate_skills.py                 # SKILL.md format: frontmatter, name, description ≤ 1,024 chars and no < >, bundled references, hidden Unicode
+for d in skills/*/; do agentskills validate "$d"; done   # the Agent Skills reference validator
+python3 tools/sync_shared_scripts.py --check     # shared files identical across skills
+python3 evals/quality-gates/test_quality_gates.py
+```
 
 ## License
 

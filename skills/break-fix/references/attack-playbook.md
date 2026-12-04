@@ -49,7 +49,7 @@ different layer, so a field that survives one may die on the next:
 | `🙂🙂🙂` alone, and `👨‍👩‍👧‍👦` | Emoji-only "names"; multi-codepoint graphemes breaking length counts and DB collation (`utf8` vs `utf8mb4`) |
 | `مرحبا شكرا لك` (RTL), `日本語テスト`, `Ω≈ç√∫` | Direction, CJK width, non-Latin sorting |
 | `é` vs `é` | Combining marks — equal-looking values that don't compare equal, breaking dedupe and uniqueness |
-| `a​b` (zero-width space) | Invisible characters passing "non-empty" and breaking search |
+| `a\u200Bb` — "a", a zero-width space (U+200B), "b"; type the real character, not the escape | Invisible characters passing "non-empty" and breaking search |
 | `test\nline2\r\nline3` | Newlines in single-line fields; header injection if it reaches an email/HTTP header |
 | `admin@example.com ` (trailing space) | Email normalization — creates a duplicate account that can't log in |
 | `NaN`, `null`, `undefined`, `true`, `[object Object]` | Literal strings the code may coerce or special-case |
