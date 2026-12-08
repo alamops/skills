@@ -2,7 +2,7 @@
 
 The review side checks for these defects after the fact. This file is the same knowledge pointed the other way: rules for the agent writing the code, so most of these defects never get written.
 
-**How to use it.** The coordinator gives each task the **Always** section, plus the sections for what the task touches. The plan's task table tags each task with what it touches (*Risk* column). Read the sections you're given before you write code, then check your diff against them before you report. A rule that doesn't fit the codebase gets reported back. Don't quietly break it.
+**How to use it.** The coordinator gives each task the **Always** section, plus the sections for what the task touches. The plan's task table tags each task with what it touches (*Risk* column). Read the sections you're given before you write code, then check your diff against them before you report. With no coordinator (a solo build, or a fix round you do yourself), nobody hands you the sections: pick them from what the change touches and read them before the first edit. A rule that doesn't fit the codebase gets reported back. Don't quietly break it.
 
 When a rule conflicts with the repo's own written conventions (CLAUDE.md, lessons-learned, ADRs), the repo wins. Say so in your report.
 
@@ -28,12 +28,17 @@ When a rule conflicts with the repo's own written conventions (CLAUDE.md, lesson
 - **Wire what you write.** Every export you add has a production caller reachable from an entry point, or the plan names the task that wires it. If neither is true, say so in your report. "Exported and tested" is not done.
 - **Config lives in the config module.** Read the value from there. Add new keys there and read every key you add. Never re-type a value config or the theme owns: no `'30s'`, `500` or `#1a73e8` at the use site. Never read env outside the config module. Production signatures take config as a required parameter, not `config ?? defaults()`.
 - **Use the mechanism that exists.** That means the transition table for state, the named gate for guarded actions, and the shared helpers and contract types. Don't build a second one alongside the first. If the existing one doesn't fit, report that. This holds in UI code too: a screen that uses a shared hook, store or gate calls its actions (`gate.turnOn()`, not just "close the dialog") and reads its state. A local flag that copies the hook's state is a second writer, and it stays set when the hook's state changes underneath it.
-- **A failed lookup is "unknown", not "no".** A check that depends on a lookup (a fetch, a store read, a permission query) has three outcomes: yes, no, and unknown, because it failed, timed out, or ran where the data isn't loaded. Unknown never takes the branch that stops, deletes, revokes or signs out. Retry, keep the last confirmed answer, or fail visibly, and say which in your report.
+- **A failed lookup is "unknown", not "no".** A check that depends on a lookup (a fetch, a store read, a permission query, a screen you parse) has three outcomes: yes, no, and unknown, because it failed, timed out, or ran where the data isn't loaded. Unknown never takes the branch that stops, deletes, revokes or signs out. Retry, keep the last confirmed answer, or fail visibly, and say which in your report.
+- **A new check must not refuse what worked before it.** This covers any refusal or abort you add, and most of all one that rests on an existing parser, matcher or lookup. That helper's mistakes were harmless while nothing depended on them. Now each one blocks a real user.
+  - Read the helper first, and every step that cuts, trims or captures its input. List the inputs each one gets wrong. For every marker or pattern they search for (a heading, a separator, a symbol), ask what happens when ordinary content contains it, such as a customer's note with the separator in it.
+  - Check while the answer can still be read, before your own next step hides it. If you check again later, ask who caused a "can't tell". When your own step did (the text you typed pushed the row off the screen), it's no evidence of anything: the first check stands, and only a positive "wrong" aborts, however much is at stake. When something outside did (a failed read, an expired session, a lookup that timed out), it's a real unknown, and a check that guards access, money or data refuses.
+  - Run inputs that worked before the check through the old and the new code: content that contains a marker the parser looks for, the smallest and largest sizes, a state the helper can't read. Each one now refused is either the case the check exists for, or a regression.
 - **No placeholders in production.** No `TODO`/`FIXME`, no `''`/`[]`/`null` returned to satisfy a type, no always-throwing stub, no exported no-op on a real path.
 - **Every reachable state has handling.** Cover errors, empty, permission-denied, and boundaries (0, 1, max, max+1). A `catch` that swallows the error is not handling.
 - **Keep the structure.** Domain logic doesn't go in the composition root. Respect the repo's file and function size limits. Moving a big function into its own file doesn't break it up. Don't create import cycles.
 - **Leave nothing untrue.** A doc comment, file header, README line or example your change made false gets updated in your owned files, and reported when it sits outside them.
 - **A rule you discover applies everywhere.** When you find a rule the code must follow (a call that has to come before every channel join, a header every request needs), check every site in your files, ported code included, and report the rule so the coordinator can sweep the rest. A rule fixed at the one site you were looking at is still broken everywhere else.
+- **Stop only what you started**, by the PID, port or session you recorded. Never by name or pattern: `pkill -f "bun test"` also kills the user's run and every other agent's.
 - **Stay on the plan.** Work outside your task's scope, even something that obviously needs doing, is reported back, not built. Unplanned "passes" are how a reviewable change turns into an unreviewable one.
 
 ## Untrusted input and authorization (`trust`)
@@ -89,6 +94,7 @@ Untrusted parties are anything the system didn't write or doesn't control: clien
 - **Poison messages go somewhere replayable**, such as a dead-letter queue or a stored row. Never delete one with only a log line.
 - **Derive dedupe keys from content or required fields.** A key built from an optional header collapses every message without the header into one.
 - **Make limits agree across components.** The app's retry cap should match the queue's redrive count, and body retention should be at least the dead-letter retention.
+- **Something you drive can be in any state when you start.** That means a terminal app, a browser page, a device or a stateful protocol you send input to. A person was using it, the last run died halfway, or the previous step's screen is still showing. Read its state, bring it to a known one, then send input. Each reader of its screen reports "not here" on every other screen, or ordinary output that looks like a field gets typed into. Use the plan's drive table if it has one.
 
 ## Background work, timers and multiple instances (`concurrency`)
 
@@ -178,6 +184,8 @@ The operating system, browser or runtime has rules the code can't see, and they 
   - Assert on the record the bug would produce.
 - **Skip loudly, never return silently**, when a service or env var is missing. CI fails in that case.
 - **Reproduce the real mechanism**: two OS processes, a real kill, an injected dependency failure.
+- **A fake obeys what's known about the real thing.** Turn each measured fact about the program, API or screen your fake stands in for into a rule in the fake, and test the fake itself. Where real captures exist, replay them through it. Breaking product code proves a test is sensitive. It can't prove the fake is right. A fake label printer that accepts a size change while a job is paused keeps every test green, while the real one ignores the command and prints on the wrong stock.
+- **Use a value the bug gets wrong.** Name the wrong result the bug would give, and check your input would show it. A test that asks for the default size can't show that setting the size works.
 - **Wait for conditions, never sleep.** The suite passes run twice in a row.
 - **An absence check needs a positive control.** Before asserting that something didn't appear or wasn't written, wait for a signal that it would have happened by now: the response it depends on, or a sibling element rendered in the same pass. Sleep-then-assert-nothing passes on a slow machine whether or not the bug is there.
 - **Own your rows, and the ones the app writes for you.** Touch only rows the test created. That includes what the app writes because of the test: a helper that grants a permission, signs in a shared user or turns a feature on also owns the uploads, syncs and background writes that follow. Block them, point them at data the test owns, or clean them up. Otherwise they leak into another test running in parallel.
@@ -191,7 +199,7 @@ The operating system, browser or runtime has rules the code can't see, and they 
 Run this after the code is written and before you report back. Report each step's result.
 
 1. **Re-read your diff** (`git diff -- <owned files>`) as a reviewer would, top to bottom. Most "how did I miss that" defects are visible on a second read.
-2. **Walk every flow your task touches**, from start to finish. Check the happy path, each failure state, each command after each other command, cancel and close scope, cache expiry, and gates reopening. For a lookup, check what "unknown" does. For UI, check each dialog transition, a remount, coming back from Settings, and sign-out then sign-in as someone else. Write one line per flow saying what happens.
+2. **Walk every flow your task touches**, from start to finish. Check the happy path, each failure state, each command after each other command, cancel and close scope, cache expiry, and gates reopening. For a lookup, check what "unknown" does. For a check you added, list what it now refuses that used to work. For UI, check each dialog transition, a remount, coming back from Settings, and sign-out then sign-in as someone else. Write one line per flow saying what happens.
 3. **Run the gates on your files**:
    `python3 <skill>/scripts/quality_gates.py hygiene --worktree --paths <owned files>` and `wiring --worktree --paths <owned files>`.
    Fix every hit that's real. For each hit you leave, say why it isn't a defect.

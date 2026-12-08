@@ -62,7 +62,7 @@ For each task:
 - **Depends on** — the task(s) or wave that must land first.
 - **Acceptance** — scenarios an agent can check without asking you: given, when, then. Cover the happy path, the failure states, and the **sequences**: a command after another command on the same version, cancelling one of two related items, a cache past its expiry, a gate after a re-run. For a screen with a dialog, a cache or a shared hook, the sequences also include coming back from Settings or another app, a dialog that closes by itself because the state behind it changed, a remount, sign-out then sign-in as someone else, and a second screen using the same hook. Name how each is proven (a test, a command). "Works correctly" can't be checked, so it isn't acceptance. Agents verify their own work against this line, and a vague line produces confident, wrong "done"s.
   - **Write decision rules as rows.** When an outcome depends on several inputs, list the rows (`consent on × permission undetermined × can ask again → explainer shown`). "Cover the full matrix" isn't acceptance: the agent picks the convenient rows, and those are rarely the ones where a rule order goes wrong.
-  - **A lookup has three outcomes.** For any decision that depends on a lookup, say what yes, no and unknown (failed, timed out, not loaded in this context) each do. Left unsaid, unknown falls into the "no" branch, and that branch usually stops or deletes something.
+  - **A lookup has three outcomes.** For any decision that depends on a lookup, say what yes, no and unknown (failed, timed out, not loaded in this context) each do. Left unsaid, unknown falls into the "no" branch, and that branch usually stops or deletes something. When the lookup is an existing helper (a parser, a matcher) that nothing important depended on before, read it and the steps that feed it, and list the inputs they get wrong, starting with ordinary content that contains a marker they search for. Each of those is about to be refused, so it needs a fix or a row of its own.
 - **Risk** — what the task touches: `trust` (untrusted input, authz, approvals, secrets, paths, grants), `data` (transactions, queries, schema reads), `external` (outbound calls, retries), `concurrency` (background loops, timers, multiple instances), `state` (lifecycles, transitions, cleanup), `platform` (OS or browser APIs, app lifecycle, permissions, background or headless work, deep links), `migration`, `infra`, `tests`, or `none`. The tags pick the build rules each coding agent gets, and decide which waves are reviewed before the next one builds on them.
 - **Wired by** — the production entry point that reaches this task's code (server boot, route table, job registry, scheduler, `main`), or the ID of the task that wires it in. If you can't fill this in, nothing in production will ever call the code. You've planned a module that will be written, tested, reported done, and never run, which is the most expensive remainder a plan can produce.
 
@@ -85,6 +85,8 @@ Watch the hot spots that make a partition quietly invalid — files that many ta
 
 **Give every new child entity a lifecycle matrix.** A new kind of task, job or record that lives under another meets every mechanism that already exists for its kind: everything that can hold, pause, retry, stop, archive, restore, restart or reconcile one at boot. Read that list from the repo's lifecycle docs and state machine, not from memory. Make the existing mechanisms and the parent's actions the rows, and the child's states the columns. Each cell names the record the child must be left with (cancelled, failed, settled, still waiting). Put the matrix in §7 and cite it in every task that touches the child. The same goes for an action with many exits, such as Stop on something that can be running, paused, held, waiting on a retry or mid-spawn: list every exit and what each must record. Without the matrix, the build handles the paths the plan names, and reviews find the rest one cell per round. That's how one Stop button took six review rounds.
 
+**Give everything you drive a drive table.** When the code sends input to something it doesn't own and reads back what shows (a terminal app, a browser page, a device, a stateful protocol), you don't get to choose the state it starts in. Make the rows every state the target can be in when the first input arrives: the normal one; every mode, focus or pending state §2's facts mention, *already on* because a person or a crashed run left it that way; the previous step's screen still showing; and "can't tell". Make the columns the inputs you send. Each cell says what happens, taken from a fact in §2, or says "not measured", which makes it a spike or a live case. Next to the table, list the screens where each reader of that UI must report "not here". Put it in §7 and cite it in every task that sends input.
+
 **Pin the least privilege.** Agents copy pinned SQL, policies and permission lists exactly, and reviewers read them as approved. So when the plan pins grants, grant each function, scope or IAM action only to the roles that call it directly. An inner helper called from a `SECURITY DEFINER` function needs no client grant.
 
 **Keep every barrier green.** Each wave ends in a checkpoint commit that later work resumes from, so at every barrier the tree should build and the suite should pass — a plan whose checkpoints are knowingly red makes "resume from the last green wave" meaningless. Tasks in the same wave can code against an interface the plan pins down (a signature, a type, a column name), so a breaking change and the callers and tests it breaks usually belong in the *same* wave as separate tasks, not in consecutive ones. Where a red barrier is genuinely unavoidable, say so in §6 and name exactly which tests are expected to fail and which task turns them green.
@@ -93,11 +95,15 @@ Keep the fleet proportionate: group trivially small edits into one task rather t
 
 **Plan the delivery, not just the waves.** If the change will be too big to review as one diff, plan it as a stack of PRs in dependency order and record the slices in §6. Roughly, that's more than 1,500 changed lines, or several subsystems. Each slice must be wired, green, and reviewable on its own, and must delete anything it doesn't wire. A reviewer can work through a stack. One PR of tens of thousands of lines gets skimmed, or returned unreviewed. When the change depends on work in another repo, list each dependency and its state (merged, open, not pushed) in §7, with the merge and apply order.
 
-**Validate before you finish.** Cross-check the owned-files lists of every wave; if any path appears twice in one wave, the wave is invalid — re-partition it. Then check every task has a *wired by*, and every §1 criterion has a producing task. Check that every new axis has its table and every new child entity its matrix, and that each task writing a copy or touching the child cites them.
+**Validate before you finish.** Cross-check the owned-files lists of every wave; if any path appears twice in one wave, the wave is invalid — re-partition it. Then check every task has a *wired by*, and every §1 criterion has a producing task. Check that every new axis has its table, every new child entity its matrix and everything you drive its drive table, and that the tasks they govern cite them.
 
 **Then check the plan against itself.** Pinned code, pseudo-code and rule orders are what agents implement exactly, so a mistake there ships faithfully and the tests written from the same plan agree with it. Take every §8 assumption, every §1 criterion, and every acceptance or QA item, one at a time, and trace it through the pinned interfaces and rule orders. In a first-match list, check that each case reaches the rule meant for it, rather than returning early on a rule above it. Each contradiction you find is a plan bug: fix the order, or take the assumption back to the owner.
 
+Walk the facts through the same way. For each §2 fact about how an outside program, API, platform or screen behaves, list every pinned sequence it touches, and walk that sequence with the fact applied, from each start state in the drive table. Start at the very first input and write what each input does, then what the target records next to what the user asked for. "Handled by step 3" hasn't been walked: step 3 can't bring back an input that was lost at step 1. Say §2 records that a label printer ignores SET_SIZE while a job is paused. That fact has to be walked through every sequence that sends SET_SIZE. If the plan pins "set size, send job", a printer somebody left paused prints on the wrong stock, and the app reports success. A sequence that works only when the fact doesn't apply is a plan bug. So is a safety claim in §7 ("the next job clears that") that no pinned step delivers. Measuring a fact doesn't mean the plan obeys it: the fact sits in §2, the sequence gets pinned pages later, and nobody reads the two together.
+
 Then trace each acceptance row against every repo rule §2 lists. The plan checking itself can't catch a row that breaks a rule written somewhere else. A row that opens a connection, spawns a process with a credential, or changes a mode or default names the §2 rule it obeys. A row that breaks one is a plan bug: an agent will build it faithfully, and the review will send it back. Examples: one awaited request per account against a documented connection budget, a mode change the repo's own harness doc forbids, a background sweep that runs with whichever account happens to be on.
+
+**Run these checks as a pass of their own, and write down what they found.** Right after writing a plan you read what you meant, not what it says, so checks done from memory find nothing. Save the plan first (§5). If you can spawn agents, give a fresh read-only one the plan's path and the three paragraphs above. If you can't, re-read the plan from disk, top to bottom, as if someone else wrote it. Either way, fill in the plan's §10: one row per fact, assumption, criterion and acceptance item walked, with the sequence or rule it was walked through and what that turned up. Then fix what it found. "The plan is consistent" with no rows behind it means the check didn't happen.
 
 ## 4. Plan the tests
 
@@ -113,8 +119,14 @@ Beyond each task's own acceptance, plan these:
 - **A rule about what text may say covers the text made at run time.** For a rule like "no product name", "no secrets" or "no local paths", plan a test for each channel that carries text produced at run time: forwarded errors, status lines, child-process output, reasons built from state. A test pinning every static string passes while the leak comes through an error line forwarded from a subprocess.
 - **Every cell of each lifecycle matrix and axis table.** Each cell gets a test, or a line saying which other test covers it. The matrix is only useful if the build is held to all of it.
 - **Paths no local run reaches.** Code behind a build flag, or that only runs on a device, gets a unit test that makes the mocked platform call fail the way the platform does, plus a line in the device QA list.
+- **Values the bug gets wrong.** For each acceptance and live case, name the wrong result the bug would give, and check that the chosen value would show it. Asking for the default size can't prove that setting the size works.
+- **Fakes held to the facts.** For each fake of an outside program, the task lists the §2 facts the fake must obey, with a test of the fake itself. A fake that allows what the real program refuses keeps every test green with the bug in.
+- **Live cases an agent can run.** Write each check against the real program as a script: the state to set up, including what a person or a crash would have left behind, then the input and the expected record. "Needs a person" is a reason only when the input can't be scripted.
+- **A time budget for tests that wait on real timers.** State the expected run time and the CI limit it has to fit.
 - **A note in each test task: tests must be able to fail.** Each must be shown red against a broken copy of the behavior. A missing database or env must skip loudly, and fail the run in CI, rather than return early and pass. Every "nothing is shown" or "nothing is written" check names the positive signal it waits for first. A sleep followed by an absence check passes whether or not the bug is there. A test that reaches the user's environment pins it: it sets HOME and every config directory the code reads (such as `XDG_CONFIG_HOME`, or a tool's own `*_HOME`) to a temp directory it owns, so it never reads or writes the developer's real files.
 - **E2e helpers own what the app writes.** A helper that grants a permission, signs in a shared test user or turns a feature on must block, scope or clean up the writes the app then makes. The run recipe uses CI's worker count and includes every optional project, because tests that leak into each other only fail in parallel.
+
+**List the cases one per row.** §5's case ledger has a row for every planned e2e, integration and live case, each starting as *not done*. Unit cases that one table-driven test covers share a row ("planner, one test per row of §3.2"), so the ledger stays short enough to read. Whoever builds it fills in the test's name or the live result. Cases listed in a paragraph get dropped, and nobody notices which.
 
 **Decide e2e applicability explicitly.** It applies when the change has a user-visible flow or crosses a process boundary (UI → API → DB, service → service, CLI → filesystem) and the app can run locally. It doesn't apply to a pure library or helper change fully exercised by unit tests — and then the plan says so. "Not applicable" is a recorded decision, never a silent omission. When it applies, record the **run recipe**: the e2e command, how the app and its services start, seed data, environment prerequisites, and where each credential comes from (its env var or secret name, never its value). If the repo has no e2e harness, don't quietly plan heavyweight infrastructure — propose the minimal ecosystem-standard harness scoped to this feature's flows as a decision for the owner.
 
@@ -141,7 +153,8 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
 ## 2. Context & constraints   (grounded findings with file:line anchors; the spec by
    repo-relative path; repo standards that apply — lessons, checklists, ADRs, sibling
    layout — each with its path; spike verdicts with what was measured and under which
-   versions; live facts checked, with the command)
+   versions; live facts checked, with the command; each fact about how an outside
+   program, API or screen behaves in its own row, so it can be walked through §3)
 ## 3. Approach & key decisions   (alternatives considered and why this one; mark which
    decisions rest on evidence vs. reasoning)
 ## 4. Work breakdown — implementation tasks
@@ -150,6 +163,8 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
    | Finding (ID + title) | Task | Regression test | Status |
 ## 5. Work breakdown — test tasks
    | ID | Layer | Covers | Owned files | Acceptance |
+   Case ledger, one row per e2e, integration and live case; table-driven unit cases share one:
+   | Case | Task | Test name or live result — starts as "not done" |
    E2e: applies to <flows> / not applicable because <reason> / skipped via --no-e2e.
    Run recipe: <command, app + services startup, seed data, credential sources
    (env var / secret names only, never values)>
@@ -162,6 +177,8 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
    Axis tables: one per new input that changes a default — every stored copy, as rows.
    Lifecycle matrices: one per new child entity or many-exit action — existing
    mechanisms × child states → the record each cell must leave.
+   Drive tables: one per outside UI, device or protocol the code drives — every start
+   state × every input → what happens, and where each reader must report "not here".
    Runtime shape: instances, rolling deploys, crash between steps, dependency outage,
    kill switch and which setting wins.
    Blast radius: callers, sibling paths, migrations, rollback, feature flags.
@@ -172,6 +189,8 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
    human. Not a bin for remainder: that's §9)
 ## 9. Completeness ledger
    | Item | Disposition | Task ID / reason / who deferred |
+## 10. Self-check   (filled in after the plan is written, before it's presented)
+   | Fact, assumption, criterion or acceptance item | Walked through | Found → changed |
 ```
 
 ### Plans that answer a review
@@ -184,6 +203,8 @@ Plan for the ways fix rounds otherwise go wrong:
 
 - **Red for the bug.** Each regression test is observed failing at the pre-fix commit *on its assertion*. A test that fails there only because it imports a module or route the fix creates proves nothing.
 - **Tested where the bug lives.** The regression test drives the surface where the bug showed: the screen, the route, the job. A test of the shared helper the fix changed doesn't show the screen now calls it. A fix that adds wiring, such as a reset registered on sign-out, gets a test through the entry point that triggers it.
+- **The rule, not the reviewer's mechanism.** What the finding settles is the rule that has to hold ("never print an order on the wrong stock"). The fix it suggests is a proposal. Before planning it, read the code it leans on. If it turns an existing helper into a gate, add a gate table under the finding map: one row for every function the raw input passes through (capture, slice, parse, compare), including steps reused unchanged, with the marker it searches for or cuts at. The fixing task runs each one with that same marker inside each kind of content (typed by the user, written by another program or a model, names and labels), and with the longest input in the smallest window, and keeps both as tests that must still succeed. Then say what yes, no and can't-tell each do.
+- **What worked still works.** A task that adds a refusal or an abort lists inputs that succeeded before the fix (content that contains a marker the parser looks for, the smallest and largest sizes, a state that can't be read) and runs them through the old and the new code. Each one now refused is either what the finding is about, or a regression.
 - **Every path into the guarded action.** If a finding was "path A skips the gate", the task's acceptance lists every path into that action after the fix, including any the fix itself adds.
 - **The class, not the instance.** If the finding names a pattern, such as raw state writes, a missing ownership check, or optional config, the task greps for every instance. That includes new code this round adds. Each site the grep finds gets its own row in the map, with the grep that found it: every writer of the same value, every exit of the same action. When a finding is about one exit of an action with many, the map carries the whole exit table (from §7's matrix, or written now from the code), and the round fixes the table.
 - **Every reader of a state the fix changes.** A fix that changes what a state means, when it's written, or who may read it lists every reader (grep the field and its accessors) and says why each still holds. Plan a regression test for the reader most likely to break. Fixes that change shared state are where the next round's findings come from: a field cleared on archive that unarchive still needed, a refusal made stricter that now blocks a valid retry.
@@ -194,7 +215,7 @@ The plan's last task refreshes every claim at the final head: the PR description
 
 ## 6. Present it and get approval
 
-Give the owner a short read of the plan rather than the whole file: the objective, the approach and the key decision behind it, the waves at a glance (how many tasks, how parallel), how big the ledger made the job, the top risks, and every open assumption — unratified one-way decisions first. Then ask for approval or changes. This is the last cheap moment to change direction — once code is written against a plan, changing the plan costs a rewrite.
+First check that §10 has its rows. Then give the owner a short read of the plan rather than the whole file: the objective, the approach and the key decision behind it, the waves at a glance (how many tasks, how parallel), how big the ledger made the job, the top risks, and every open assumption — unratified one-way decisions first. Then ask for approval or changes. This is the last cheap moment to change direction — once code is written against a plan, changing the plan costs a rewrite.
 
 If the ledger turned up remainder an order of magnitude larger than the original ask (the migration touches 200 call sites across three services), say so plainly and let the owner choose scope — don't let the size hide inside §9.
 

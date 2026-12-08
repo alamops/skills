@@ -15,7 +15,7 @@ This is Phase 6 of the `implement` delivery loop, packaged to run on its own. It
 
 Find the target, in order of preference:
 
-1. **A plan's test breakdown** — `docs/plans/<slug>.md` §5 lists test tasks, their layer, which implementation task each covers, and the e2e run recipe. Use it as the partition.
+1. **A plan's test breakdown** — `docs/plans/<slug>.md` §5 lists test tasks, their layer, which implementation task each covers, and the e2e run recipe. Use it as the partition. If it has a case ledger, the rows still marked *not done* come first. Fill in each one as its test lands.
 2. **A branch diff** — `git diff <base>...HEAD` plus uncommitted changes. Default `<base>` to the plan's `Base SHA` if there is one, else the merge-base with `origin/main` (or `main`/`master`).
 3. **A named module or flow** — "backfill tests for `billing/proration.ts`", "add e2e for checkout".
 
@@ -57,6 +57,8 @@ Each brief carries:
 - **Every variant.** When the change adds a union, enum, `kind` or message type, each member passes through the code that renders or handles it in at least one test. An untested variant is where a malformed request or a wrong endpoint ships.
 - **Trust boundaries get their negative paths.** Wherever input comes from something the system shouldn't trust (a client, a webhook sender, a worker, an outside contributor), test it through the real handler: bad signature, missing header, timestamp outside the window in both directions, malformed body, replay, oversize body, wrong owner, revoked or expired identity, reused token, and an approval for a version other than the current one. Adapter tests cover failures as well as 200s: 4xx, 5xx, timeouts, malformed bodies. Disable outside network so a missing mock fails instead of calling out.
 - **Reproduce the real mechanism.** A test named after a failure mode has to create that failure mode. For two processes, start two OS processes. Two instances inside one process share module state, which hides exactly the bug. For a crash, send SIGKILL; a graceful `close()` isn't a crash. For "survives a restart", actually restart. For a dependency outage, inject the outage. A gentler stand-in passes against the real bug.
+- **A fake obeys what's known about the real thing.** When a fake stands in for a program, API or screen, every measured fact about the real one (in the plan, the docs or saved captures) is a rule in the fake, with a test of the fake itself. Replay real captures through it where they exist. Breaking product code can't expose a fake that allows what the real program refuses.
+- **Use a value the bug gets wrong.** Name the wrong result the bug would give, and check your input would show it. A test that asks for the default size can't show that setting the size works.
 - **Never pass silently.** A test helper that quietly `return`s when `DATABASE_URL` or a service is missing turns every test behind it into a 0 ms pass. Skip loudly instead (`it.skipIf`, `ctx.skip()`, `pytest.skip`), and make CI fail when a required service is unreachable, for example with a global setup.
 - **Own your rows, including the ones the app writes.** Tests create the data they need and touch only that data. Don't update every worker or cancel every pending job; that touches rows the test doesn't own in whatever database it's pointed at. The app's own writes count too. A helper that grants a permission, signs in a shared user or turns a feature on also owns the uploads and syncs the app then makes: block them, point them at test-owned data, or clean them up. The suite should pass when run twice in a row, and with more than one worker.
 - **Absence needs a positive control.** Before asserting that something isn't shown or wasn't written, wait for a signal that it would have happened by now, such as the response it depends on. A sleep followed by an absence check passes whether or not the bug is there.
@@ -90,5 +92,6 @@ A full-suite run is out of scope here; if the new tests needed app startup, tear
 - **Tests added**, per layer and file, and what each one covers.
 - **E2e decision** — applies to which flows, not applicable and why, or skipped by flag.
 - **Run results** — the command(s) used and pass/fail for the new tests.
+- **Planned cases still not done**, from the plan's case ledger, each with its reason.
 - **Product defects found** — anything a new test exposed, with evidence.
 - **Next step** — `test-loop` to run the whole suite and drive it to green.

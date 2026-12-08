@@ -14,7 +14,7 @@ For every finding, give:
 - `file:line`;
 - the mechanism;
 - a **concrete scenario**: who does what, in which state, and what goes wrong;
-- a concrete fix;
+- a concrete fix, starting with the rule that has to hold. If the fix turns an existing helper into a gate, read the helper, list the inputs it gets wrong, and say what yes, no and can't-tell each do. If you haven't checked, give only the rule and leave the mechanism to the fixer;
 - above nit, a **Siblings checked** line: each other path that writes or reads the same value or reaches the same action, marked ✔ handled, ✘ same bug, or n/a. ✘ siblings are part of this finding, so the fix covers them.
 
 If you can't build a scenario, list it as a question instead. A race or ordering finding is must-fix only after you trace every guard that runs before the racy line (claims, locks, "already running" checks) and show a production sequence that passes them all. Otherwise rate it should-fix and state the open question. At the top of your report, state which rubric you used.
@@ -31,6 +31,8 @@ Walk every changed file and check each of the following.
 - **Gates.** Does every gate that closes reopen?
 - **Inputs.** Are options and arguments honored, or accepted and ignored?
 - **Failed lookups.** For each decision that rests on a lookup, what happens when it fails or the data isn't loaded? "Unknown" must not take the branch that stops, deletes or signs out.
+- **Driving something the code doesn't own** (a terminal app, a browser page, a device). Walk each input sequence from a state a person left, one a crashed run left, and the previous step's screen, using the facts the plan records about the real program. Each reader of that screen must report "not here" on every other screen. Check any fake of it against the same facts.
+- **New refusals.** For a check that now refuses or aborts, what did its helper get wrong before, and which inputs that used to work does it refuse?
 - **Rule order.** In each first-match list (early returns, `switch`), does every case the plan or spec names reach its own rule, or return early on one above it?
 - **Every exit of an action with many.** Stop, cancel and settle often leave through many paths: running, paused, held, waiting on an armed retry, mid-retry, a failed spawn, a boot-time swap. When one exit is wrong, list every exit in the finding as a table (path, file:line, records today, should record), so the fix covers them all.
 - **New entities and axes.** For a new kind of task, job or record, walk it through every existing mechanism of its kind: Stop, Retry, Restart, archive and unarchive, delete, boot reconcile, and every retry, hold and pause path. For a new input that now changes a default, check every stored copy of the value it governs: profiles, templates, a form's remembered choice, duplicates, imports, moves between kinds. Start from the plan's lifecycle matrices and axis tables, and check they're complete. These bugs live in old code the diff didn't touch.

@@ -90,7 +90,7 @@ python3 scripts/quality_gates.py hygiene --repo <repo> --base <base-sha> --head 
 
 Every hit is a **lead, not a finding**. Confirm it against the code, then report it in your own words with a scenario, or drop it. Hand the output to every pass below. If Python isn't available, run the same searches by hand.
 
-**Small change.** One pass, yourself, through every dimension in §5, including the interaction walk below when the change adds a new entity or axis.
+**Small change.** One pass, yourself, through every dimension in §5, including the interaction walk below when the change adds a new entity or axis. Open the reference file of each dimension the diff touches. §5 only has the lead-ins.
 
 **Large change.** Roughly more than 1,500 changed lines, several subsystems, a trust-sensitive surface, or infrastructure. Run parallel agents, spawned in one message, each reading the same pinned worktree. On Claude Code, use `general-purpose` agents briefed to be strictly read-only. A search-only agent type is built to locate code, not to audit it, so it misses what this needs. There are three kinds of pass. Every large review needs the first two, and the third whenever the change adds a new entity or axis:
 
@@ -144,7 +144,7 @@ When they return, you merge:
 - Dedupe across passes.
 - **Re-verify every blocker and must-fix by hand** at the head, and drop or downgrade what doesn't hold up.
 
-Without a sub-agent tool, run the passes yourself in sequence. The references still apply.
+Without a sub-agent tool, or when the run forbids spawning, run the passes yourself in sequence, and open each pass's reference as you start it. No brief will hand it to you.
 
 ## 4. Re-review: a fix round against an earlier review
 
@@ -160,6 +160,7 @@ When an earlier review exists, the re-review has two jobs, in this order. The ea
 **2. Review what the fix round introduced.** Fix rounds go wrong in predictable ways. Check each:
 
 - **A fix that changed what a state means.** The fix changed when a field is written, what a state means, or who may read it. Grep every reader of that field and its accessors, and check each still holds. Fixes that change shared state are where the next round's findings come from: a payload trimmed of archived items that unarchive still needed, a refusal tightened until it blocks a valid retry, a settle moved earlier that now races the retry it used to follow.
+- **A helper promoted to a gate.** The fix added a refusal or an abort that rests on an existing parser, matcher or lookup. Read that helper and the steps that feed it, and list the inputs they get wrong. Then take inputs that worked before the fix (content that contains a marker the parser looks for, the smallest and largest sizes, a state the helper can't read) through both versions. One that used to work and is now refused by mistake is a new finding, even when the original is *fixed*, and even when an earlier review prescribed the check.
 - **A test deleted or rewritten along with its rule.** For each test the fix round removed or rewrote, find the test that now pins the rule it pinned. If there isn't one, check the rule still holds at the head. A fix that removes the test is the fix most likely to break the rule unnoticed.
 - **One exit fixed of many.** If the finding's exit table has a row the fix didn't change, the finding is *partial*.
 - **A new path around the guard.** The fix established an invariant on the main path, and a new short-cut, retry, follow-up job or fallback reaches the same action without passing through it.
@@ -206,6 +207,7 @@ Flow-level reading catches wrong intent. These questions catch code that looks r
 - **Every branch with a side effect** (accept, reject, cancel, default, error). Does each one pass the same guard? The reject or cancel branch feels harmless, so it's the one that skips the identity check. That is also where a doc's "always verifies" claim stops being true.
 - **Every input transform at the edge** (a trim, sanitize or normalize in a keystroke handler or request parser). Does the canonical path still see what the user gave? Transforming in two places means the validator checks a different value from the one the user typed.
 - **Every decision that rests on a lookup.** What happens when the lookup fails, times out, or runs where the data isn't loaded (a headless task, a cold start)? If "unknown" lands in the "no" branch, and that branch stops, deletes, revokes or signs out, a network blip does it for real.
+- **Every input sent to something the code doesn't own** (keys to a terminal app, clicks on a page, commands to a device). What state is the target in when the first one arrives? Walk the sequence from a state a person left, one a crashed or half-finished run left, and the previous step's screen still showing, using what the plan, docs or captures say the real program does. Does each reader of that screen report "not here" on every other screen?
 - **Every ordered rule list** (early returns, a `switch`, first-match routing). Take each case the spec, plan or a comment says must hold, and check it reaches its rule instead of returning on an earlier one. A rule order that contradicts the plan's own assumptions ships with green tests, because the tests were written from the same order.
 - **Every local flag next to a shared hook, store or gate.** It's a second writer for state the hook owns. Can the hook's state change by itself (its dialog closes because the permission was granted) while the local flag stays set?
 
@@ -325,6 +327,8 @@ Watch for these:
 - setup that already sets the asserted field;
 - loops over possibly-empty sets;
 - fakes that match SQL strings;
+- a fake of an outside program that allows what the real one refuses. Check it against the facts the plan, docs or captures record;
+- an input the bug gets right, such as asking for the default size to test that setting the size works;
 - "two-process" tests running in one process;
 - graceful close standing in for a crash;
 - helpers that silently `return` when the database is missing;
@@ -401,6 +405,8 @@ Give each finding an ID by severity: `B1`, `M1`, `S1`, `N1`. IDs let a fix round
 
 **Every finding above nit lists the siblings you checked.** A *Siblings checked* line names each other path that writes or reads the same value, or reaches the same action, marked ✔ handled, ✘ same bug, or n/a. ✘ siblings belong to this finding: same mechanism, same fix, listed so the fix covers all of them. A finding without the line gets fixed at the one site it names, and the next round finds the rest: a value fixed on tasks, then on profiles a round later, then on the launch form a round after that.
 
+**A fix you prescribe is a design, and it gets built as written.** If your fix turns an existing helper into a gate ("abort unless the parsed status line says READY"), read that helper first, and the steps that feed it. List the inputs they get wrong, and say what yes, no and can't-tell each do. If you haven't checked, give the rule that has to hold ("never print an order on the wrong stock") and leave the mechanism to the fixer. A check prescribed without reading the parser behind it gets built exactly as asked, refuses input that used to work, and costs another round.
+
 **One defect per ID.** Each finding names one mechanism with one fix. The exception is a single table finding that lists unwired items or unbacked claims of the same kind. Three defects bundled under one ID become one fix-round task that gets one-third done and marked fixed.
 
 **Every finding earns its place.** Before writing one, ask whether the author would do anything differently for knowing it. If not, drop it. On a large review, merge duplicates aggressively. Group the should-fix list, and keep only the ten or so nits most worth an author's minute. A report with 100 findings gets skimmed, and the blockers drown.
@@ -416,10 +422,12 @@ Scenario: <who does what, in which state → what goes wrong, concretely>.
 
 Siblings checked: <other path> ✔ / <other path> ✘ same bug / <other path> n/a.
 
-Fix: <the concrete change, and the test that would prove it>.
+Fix: <the rule that has to hold, the concrete change, and the test that would prove it>.
 ```
 
 When a should-fix list runs long, group it by area (Security / Reliability / Tests / Structure & docs) and keep each item to one or two sentences plus anchors. Nits are one line each.
+
+**A shortened review keeps what the fixer needs.** Often the fixer sees only a handoff block, a ticket or a PR comment. Every finding in it, nits included, keeps its file:line, the rule that has to hold, and the exact text or behavior that's wrong. "The comment on `parseRow`" can't be fixed by someone who can't see which sentence you meant. Planned work that's missing is listed as not done, with who picks it up.
 
 ### Examples
 
@@ -482,7 +490,7 @@ Review progress:
 - [ ] Correctness passes ≥ changed logic lines ÷ 1,500, counted before briefing (… lines → … passes)
 - [ ] Interaction pass per new entity or axis (entities: …; axes: …), or none added
 - [ ] All changed files reviewed (dimension passes: …; correctness passes: …)
-- [ ] Every changed hunk asked the *Line by line* questions (awaits, out-of-order writes, queue scope, releases, rollbacks, windows, keys, branches, input transforms, failed lookups, rule order, local copies of shared state)
+- [ ] Every changed hunk asked the *Line by line* questions (awaits, out-of-order writes, queue scope, releases, rollbacks, windows, keys, branches, input transforms, failed lookups, inputs to things the code doesn't own, rule order, local copies of shared state)
 - [ ] Wiring checked (new exports → production callers; objective outputs → production path)
 - [ ] Claims audited against the code at head
 - [ ] Security & trust boundaries swept
@@ -493,6 +501,7 @@ Review progress:
 - [ ] Blast radius traced
 - [ ] Every finding above nit has its *Siblings checked* line; every many-exit finding has its exit table
 - [ ] Every blocker / must-fix re-verified by hand; every race or ordering must-fix traced past each guard before it
+- [ ] Every prescribed fix that adds a gate: helper read, yes / no / can't-tell stated, or only the rule given
 - [ ] Severities calibrated: no finding with a user-visible scenario rated nit
 - [ ] Report written
 ```
