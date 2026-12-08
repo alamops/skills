@@ -81,8 +81,8 @@ Before anyone changes code, diagnose:
 - **Cluster by root cause.** Thirty failures from one broken fixture is one problem, not thirty. Fix the cause and the cluster goes with it.
 - **Re-run failing e2e tests once.** E2e is the flakiest layer. A consistent failure means the product code, or the test's assumptions, is wrong. A pass on retry means the *test* is at fault — it's racing something — and it needs a real repair, not a retry.
 - **Product or test?** Read the test's intent and the acceptance criteria (the plan, the ticket, the PR). If the test encodes the intended behavior and the product doesn't do it, the product is wrong. If the change deliberately altered behavior and the test still asserts the old one, the test is outdated — updating it is legitimate, and the report says why. If you can't tell which behavior is intended, and the answer changes what users see, ask rather than guess.
-- **Caused by this change, or already red?** When the loop is about a specific change, check whether a failure also happens at the base commit (a quick run in a worktree at the base SHA settles it). Pre-existing failures still get reported — but say they predate the change, and ask before widening the fix scope to them unless the user asked for the whole suite green.
-- **Review findings.** If you were handed must-fix findings from a code review, treat each as a fix item alongside the test failures. Before fixing one, confirm it reproduces at the commit the reviewer read. A finding you can't reproduce goes back to the reviewer as a question; it isn't "fixed" blind. Track each one by its ID **and** title from start to report. An ID on its own means nothing to someone reading the report later.
+- **Caused by this change, or already red?** When the loop is about a specific change, check whether a failure also happens at the base commit (a quick run in a worktree at the base SHA settles it). Pre-existing failures still get reported — but say they predate the change, and ask before widening the fix scope to them unless the user asked for the whole suite green. "Known red" is a claim like any other: it needs that run at the base and a named cause. A list of known-red tests handed down from an earlier step, with neither, is a list of failures, and real product bugs hide in it.
+- **Review findings.** If you were handed must-fix findings from a code review, treat each as a fix item alongside the test failures. Before fixing one, confirm it reproduces at the commit the reviewer read. A finding you can't reproduce goes back to the reviewer as a question; it isn't "fixed" blind. In the report, name each one by its ID **and** title. An ID on its own means nothing to someone reading it later.
 
 ## 5. Fix round
 
@@ -103,13 +103,34 @@ These are off the table, in every round, for every agent:
 
 If one of these is genuinely correct (the test covers a feature that was intentionally removed), it's a decision the report states and justifies — not something that happens quietly in a fix round.
 
-**Fixing a review finding** carries extra obligations. Each one guards against a way review fixes have gone wrong before:
+**Fixing a review finding** carries extra obligations, because a fix is more likely to hide a serious bug than the code it repairs. Every round does these four steps, including a small one you do yourself:
 
-- **A finding map before any edit.** List each finding by ID and title, with the cluster or agent that fixes it and its regression test. For each finding, grep the class (every writer of the same value, every exit of the same action) and give each site the grep finds its own row, including code this round adds. Rounds that skip the map fix the instance each finding names, and the next review finds the sibling.
+1. **Write the finding ledger before any edit.** This is the finding map. Keep one per branch, across rounds, in `docs/plans/<slug>-findings.md` (or next to the review, if there's no plan).
+
+   | ID | Severity | Mechanism | Path and scenario | Proof | Read by | State |
+   | --- | --- | --- | --- | --- | --- | --- |
+   | R2-M1a | must-fix | invoice retry | card: a timeout during the charge bills twice | `retry.test.ts` "card timeout", red before | second reader | fixed |
+   | R2-M1b | must-fix | invoice retry | bank debit: a timeout during the charge bills twice | | | open |
+
+   - **ID**: the review, then the finding. **Mechanism**: the piece of behavior, named the same way every round ("invoice retry", not a file).
+   - **Path and scenario**: the reviewer's own scenario. A summary is where half a finding gets lost. Give a row to each path, surface or client type the finding names, and to each sibling a grep finds: every writer of the same value, every exit of the same action, code this round adds.
+   - **State**: *open*, *partial*, *fixed*, *not a defect: why*, or *accepted: who, why*. Only the owner accepts a must-fix. A patch nobody applied is open. So is a question nobody answered: when no one is there to answer, build the safe default and say so in the row.
+   - Starting the ledger in a later round? Add one row for each must-fix of the earlier rounds, from their reviews and fix records.
+2. **Don't patch the same mechanism twice.** Run `python3 scripts/quality_gates.py ledger <file>`. It names every mechanism with must-fixes in more than one review. One more patch there usually adds one more state for the next review to find a hole in. Write down what the mechanism is for and every state it now keeps. Then compare two ways out: a simpler design with fewer states, or a control a person uses instead of the automatic rule. If the choice changes what users see, it's the owner's. When no one can answer, build the version that takes a state or a rule away, prefer the outcome that can be undone (keep, hide or refuse, rather than delete, publish or charge), and put it first in the report as unratified.
+3. **Run it forward.** This applies when the fix touches a sync, a sweep, a queue, a budget, a clock, or a mark one run or request leaves for the next. Follow *Work that runs again and again* in `references/build-rules.md`: the five answers before the edit, the simulated runs after it. Put both in the fix record.
+4. **Have someone else read the fix before the last full run.** Spawn one agent that wrote none of it, read-only on the repo but free to run scratch tests. Give it the ledger and the diff since the reviewed commit, not your reasoning, and ask it to break the fix:
+   - Does each row's scenario still happen?
+   - Who or what else gets a different result now: which inputs, states, people?
+   - Does any text or data now reach a place it didn't before?
+   - What happens if each step the fix added or relies on fails every time from now on?
+
+   Fix what the fix broke or left undone in this round, and have it check those changes once. A problem that was there before the round gets its own ledger row. Fix it now only if that adds no new state, setting or number to choose. Otherwise leave it open for the owner. If you can't spawn an agent, do it yourself as a separate pass over the diff on disk, and write "self" under *Read by*.
+
+The ledger command passes before you hand back, or the rows it lists go first in the report. For each fix:
 
 - **A regression test that is red for the bug.** Write the test first, and run it against the code the review read. It must fail *on its assertion*, describing the bug. A test that fails at the old commit only because it imports a module or calls a route the fix adds proves nothing. Write it against behavior that exists on both sides of the fix, and record the red output. A test for something the fix adds can't be red at the old commit, so break the line the test is named after and confirm it goes red. Otherwise it may stop before it ever reaches that line.
 - **The rule, not the reviewer's mechanism.** What the finding settles is the rule that has to hold ("never print an order on the wrong stock"). The fix it suggests is a proposal, and the reviewer may not have checked it. Before building it, read the code it leans on.
-- **A gate table, when a fix turns an existing parser, matcher or lookup into a gate.** Add it to the finding map before the edit. It has one row for every function the raw input passes through on its way to the yes or no: the capture, the slice or trim, the parse, the compare. A step you reuse unchanged gets a row too, since that's the one nobody reads.
+- **A gate table, when a fix turns an existing parser, matcher or lookup into a gate.** Add it under the ledger before the edit. It has one row for every function the raw input passes through on its way to the yes or no: the capture, the slice or trim, the parse, the compare. A step you reuse unchanged gets a row too, since that's the one nobody reads.
 
   | Step | Marker it searches for or cuts at | Run with that same marker inside each kind of content | Run with the longest input in the smallest window or limit |
   | --- | --- | --- | --- |
@@ -134,14 +155,16 @@ After each fix round, re-run the **whole** suite, not just the tests that failed
 
 **Cap it at three rounds**, then stop and check in with the user, reporting the remaining failures with evidence and what you tried. A loop that keeps going past the point of progress burns time and tends to drift toward exactly the shortcuts listed above.
 
+Review-and-fix rounds count toward the same cap, and you count them from the ledger and the fix records, not from this session. A pipeline that starts a fresh session for each round would otherwise never reach it. From the fourth round on, if no one can answer, fix only the blockers and must-fixes, leave the rest listed, and open the report with the mechanisms that keep coming back and the decision each one needs.
+
 ## 7. Report
 
 Write it from the final run, at the final commit. Don't reuse numbers from an earlier round. If a doc in the repo quotes test counts or lists fixes, update it to match before you hand back. If a hosted PR description does, update it when the user asked you to, and otherwise give them the corrected text. The same goes for the plan's record and any doc whose behavior a fix changed: refresh them from the diff in this round, so the next review doesn't open with findings about stale docs.
 
-- **Final result per layer** — the command used, pass/fail/skip counts, and the static gates CI runs. If e2e was skipped (by flag, or because some step couldn't be automated), say so and why. If a layer ran without its dependencies, report it as not run.
+- **Final result per layer** — the command used, pass/fail/skip counts, and the static gates CI runs. A layer that hasn't run since the last edit is *not run*, whatever an earlier round got, and it goes first. If e2e was skipped (by flag, or because some step couldn't be automated), say so and why. If a layer ran without its dependencies, report it as not run.
 - **Rounds** — how many, and what each fixed.
 - **Fixes** — for each: product or test, the cause, the files changed. Call out every test that was updated because the change made it outdated, with the reason.
-- **Review findings** — for each, by ID and title: *fixed*, *partial* (what remains), or *not fixed* (why). Give the commit and the regression test, plus the red output from before the fix. For a fix that added a refusal, list the previously working inputs you re-ran and what each does now.
+- **Review findings** — the ledger command's output, then each finding by ID and title: *fixed*, *partial* (what remains), or *not fixed* (why). Give the commit and the regression test, plus the red output from before the fix. Say what the second reader found. For a fix that added a refusal, list the previously working inputs you re-ran and what each does now.
 - **Flakes repaired** — and what made them flaky.
 - **Still failing** — with evidence, and whether they predate the change.
 - **Manual runbook** — for any e2e step that couldn't be automated.

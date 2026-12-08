@@ -2,7 +2,7 @@
 """Regression test for skills/*/scripts/quality_gates.py.
 
 Rebuilds the planted-defect fixture repo from fixture/*.patch in a temp dir, runs the
-three subcommands, and checks that each planted lead is reported and that the known
+subcommands, and checks that each planted lead is reported and that the known
 false positives stay quiet. Run it after editing any pattern in quality_gates.py:
 
   python3 evals/quality-gates/test_quality_gates.py
@@ -43,6 +43,28 @@ HYGIENE_MUST = [
 HYGIENE_MUST_NOT = [
     "[swallowed-error]",        # dispatch.ts's catch has a body on the next line
     "[focused-or-skipped-test]",
+]
+LEDGER_MUST = [
+    "W2-1b: state: partial",
+    "W2-3: fixed, but nobody else read it",
+    "W2-4: fixed, but no proof",
+    "W2-5: a must-fix can only be accepted by the owner",
+    "R1-M2: state: empty",
+    "D2 receipt in the buyer's language: no code; no test",
+    "D3 stock is never negative: gone.ts doesn't exist",
+    "D4 three gift cards at most: cap.ts:99 is past the end of the file",
+    "sign in, then out: not done",
+    "invoice retry: must-fixes in more than one review (W2-1, R1-M1)",
+]
+LEDGER_MUST_NOT = [
+    "W2-1a:",         # fixed, with proof and a reader
+    "W2-2:",          # a note the coordinator accepted, with the reason
+    "R1-M3:",         # not a defect
+    "D1 ",            # built at a line that exists, with a test
+    "sign in:",       # done
+    "login: must",    # three findings, all from the same review
+    "in this run",    # the completeness ledger is a different table
+    "EXAMPLE",        # a table inside a code fence
 ]
 
 
@@ -134,13 +156,30 @@ def main():
     if ok.returncode != 0:
         failures.append("suite (clean) exit %d, expected 0:\n%s" % (ok.returncode, ok.stdout))
 
+    ledgers = os.path.join(HERE, "ledgers")
+    g = run([sys.executable, SCRIPT, "ledger", os.path.join(ledgers, "open.md"), "--repo", ledgers])
+    for line in LEDGER_MUST:
+        if line not in g.stdout:
+            failures.append("ledger missed: " + line)
+    for word in LEDGER_MUST_NOT:
+        if word in g.stdout:
+            failures.append("ledger false positive: " + word)
+    if g.returncode != 1:
+        failures.append("ledger (open) exit %d, expected 1" % g.returncode)
+    done = run([sys.executable, SCRIPT, "ledger", os.path.join(ledgers, "closed.md"), "--repo", ledgers])
+    if done.returncode != 0 or "2 decision, 2 finding" not in done.stdout:
+        failures.append("ledger (closed) exit %d, expected 0:\n%s" % (done.returncode, done.stdout))
+    if run([sys.executable, SCRIPT, "ledger", os.path.join(HERE, "..", "README.md")]).returncode != 1:
+        failures.append("ledger passed a file that holds no ledger")
+
     if failures:
         print("FAIL")
         for f in failures:
             print("  - " + f)
         return 1
-    print("ok: %d wiring, %d hygiene, 3 worktree/--paths, 7 suite expectations hold"
-          % (len(WIRING_MUST) + len(WIRING_MUST_NOT), len(HYGIENE_MUST) + len(HYGIENE_MUST_NOT)))
+    print("ok: %d wiring, %d hygiene, 3 worktree/--paths, 7 suite, %d ledger expectations hold"
+          % (len(WIRING_MUST) + len(WIRING_MUST_NOT), len(HYGIENE_MUST) + len(HYGIENE_MUST_NOT),
+             len(LEDGER_MUST) + len(LEDGER_MUST_NOT) + 3))
     return 0
 
 
