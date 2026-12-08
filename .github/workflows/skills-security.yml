@@ -6,7 +6,9 @@ name: Skill security scan
 #
 # Needs a SNYK_TOKEN repository secret (https://app.snyk.io/account). The free
 # tier has a daily scan limit, so this runs only when skills change, on main,
-# weekly (Snyk's model changes even when the skills don't), and on demand.
+# weekly (Snyk's model changes even when the skills don't), and on demand. When
+# the limit is spent, the run fails as NOT SCANNED: re-run it after the reset.
+# Fork pull requests get no token, so only the local secret check gates them.
 
 on:
   pull_request:
@@ -54,18 +56,19 @@ jobs:
           fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.token.outputs.present == 'true'
         with:
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: steps.token.outputs.present == 'true'
         with:
           python-version: "3.12"
 
       - name: Install Snyk Agent Scan
-        if: steps.token.outputs.present == 'true'
         run: python -m pip install --disable-pip-version-check snyk-agent-scan==0.7.2
+
+      # Needs no token or quota, so it also covers forks and days when Snyk's limit is spent.
+      - name: Check for text Snyk would flag as a secret
+        run: python tools/skill_security_scan.py --local-only
 
       - name: Scan skills
         if: steps.token.outputs.present == 'true'

@@ -476,12 +476,13 @@ for d in skills/*/; do agentskills validate "$d"; done   # the Agent Skills refe
 python3 tools/sync_shared_scripts.py --check     # shared files identical across skills
 python3 evals/quality-gates/test_quality_gates.py
 
-pip install snyk-agent-scan                      # Python 3.10+
+pip install snyk-agent-scan==0.7.2               # Python 3.10+, same version as CI
+python3 tools/skill_security_scan.py --local-only   # text Snyk would flag as a secret; no token or quota
 read -s SNYK_TOKEN && export SNYK_TOKEN          # paste the token; keeps it out of shell history
 python3 tools/skill_security_scan.py             # the audit skills.sh shows on install
 ```
 
-The security scan fails on what skills.sh marks FAIL: prompt injection, suspicious URLs, malicious code, secrets, insecure credential handling or unverifiable dependencies at any score, and anything else scored High (600+). Medium risks, such as reading PR text in `code-review`, show as warnings. If Snyk's free-tier daily limit is used up, the check passes as NOT SCANNED with a warning, rather than failing; re-run it after the limit resets. The workflow needs a `SNYK_TOKEN` repository secret, from [app.snyk.io/account](https://app.snyk.io/account), and sends each skill's files to Snyk for analysis.
+The security scan fails on what skills.sh marks FAIL: prompt injection, suspicious URLs, malicious code, secrets, insecure credential handling or unverifiable dependencies at any score, and anything else scored High (600+). Medium risks, such as reading PR text in `code-review`, show as warnings. If Snyk's free-tier daily limit is used up, the check fails as NOT SCANNED, so green always means scanned; re-run it after the limit resets. Pull requests from forks are the exception: they get no token, so only the secret check runs. The secret check never needs a token or quota, because it runs the scanner's own redaction locally; it also flags long identifiers that only look like secrets, so reword those. The workflow needs a `SNYK_TOKEN` repository secret, from [app.snyk.io/account](https://app.snyk.io/account), and sends each skill's files to Snyk for analysis.
 
 ## License
 
