@@ -14,7 +14,7 @@ App Store Connect refuses these builds outright — they never reach a reviewer,
 | --- | --- | --- |
 | Built with **Xcode 26+ / iOS 26 SDK** | Apr 28, 2026 | The Xcode the build actually uses: CI (`.github/workflows/*` `xcode-version`, `runs-on: macos-*`, `DEVELOPER_DIR`), `.xcode-version`, fastlane `xcodes`/`xcversion`, Bitrise/Codemagic/Xcode Cloud config, **EAS `build.*.ios.image`** (e.g. `macos-sequoia-15.5-xcode-16.4` = iOS 18 SDK → refused) |
 | Deployment target **iOS 13+** (`MinimumOSVersion`; ITMS-90068) | Sep 9, 2026 | `IPHONEOS_DEPLOYMENT_TARGET` in `project.pbxproj`/xcconfigs, Podfile `platform :ios`, `Package.swift`, Expo `expo-build-properties` `ios.deploymentTarget`, Flutter `ios/Flutter/AppFrameworkInfo.plist` and `ios/Podfile`. Embedded frameworks and extensions carry their own value |
-| A **launch screen** (ITMS-90870) | iOS 27 SDK builds | `UILaunchStoryboardName` / `UILaunchStoryboards` / `UILaunchScreen` / `UILaunchScreens` in Info.plist, or `INFOPLIST_KEY_UILaunchScreen_Generation` / `INFOPLIST_KEY_UILaunchStoryboardName` (TN3208) |
+| A **launch screen** (ITMS-90870) | iOS 27 SDK builds | `UILaunchStoryboardName` / `UILaunchStoryboards` / `UILaunchScreen` / `UILaunchScreens` in Info.plist, or as build settings: `INFOPLIST_KEY_UILaunchScreen_Generation`, or `UILaunchStoryboardName` with the `INFOPLIST_KEY_` prefix (TN3208) |
 | Privacy manifest for required-reason APIs (ITMS-91053) and for listed third-party SDKs (ITMS-91061) | May 2024, unchanged | See the App Privacy lane |
 
 A pinned toolchain below the SDK minimum is a **blocker** even though the code is fine: the next upload fails, and teams routinely discover it on release day.
