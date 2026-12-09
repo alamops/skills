@@ -6,12 +6,21 @@ risks) or FAIL (high or critical). This script runs the same scanner and
 applies the same split, so a pull request sees the verdict before users do.
 
   python3 tools/skill_security_scan.py                  # scan skills/ (needs SNYK_TOKEN)
+  python3 tools/skill_security_scan.py --local-only     # only the secret check: no token, no quota
   python3 tools/skill_security_scan.py --from-stdin < scan.json   # re-judge a saved scan
 
 It takes no paths or commands from its arguments: it always runs
 `snyk-agent-scan` from PATH over this repo's skills/ folder.
 
+The secret check runs first, on this machine. Before uploading, the scanner
+replaces anything that looks like a secret with a **REDACTED_SECRET_...** marker,
+and Snyk rates every marker a hardcoded secret, even when the text was only a
+long identifier. Running the scanner's own redaction here finds those lines
+without the API, so the daily limit can't hide them, and a failure stops before
+spending a scan.
+
 Fails (exit 1) when any skill has:
+  - text the scanner would redact as a secret;
   - a risk skills.sh rates high or critical, at any score: prompt injection,
     a suspicious download URL, malicious code, a hardcoded secret, insecure
     credential handling, or an unverifiable dependency;
@@ -21,10 +30,9 @@ Every other risk is a warning: printed, annotated, and listed in the step
 summary, without failing the run. Exit 2 means the scan couldn't run at all
 (no SNYK_TOKEN, scanner missing, unreadable output).
 
-One scan error is a warning instead: Snyk's free-tier daily usage limit. The
-run passes with a NOT SCANNED verdict, a warning annotation and a note in the
-step summary, so an exhausted quota doesn't turn every pull request red. The
-next push to main, the weekly run or a re-run of the job scans again.
+Snyk's free-tier daily usage limit also fails the run, with a NOT SCANNED
+verdict, so green always means scanned. It says nothing about the skills: re-run
+the job after the limit resets.
 
 Needs `pip install snyk-agent-scan` (Python 3.10+) and a SNYK_TOKEN from
 https://app.snyk.io/account. The scanner sends each skill's files to Snyk's
@@ -82,13 +90,35 @@ def rel(path):
 
 SCANNER = "snyk-agent-scan"
 SKILLS_DIR = ROOT / "skills"
+SECRET_MARKER = "**REDACTED_SECRET_"
 QUOTA_MARKER = "daily usage limit reached"
 QUOTA_NOTE = ("Snyk's daily usage limit was reached, so these skills weren't scanned. Re-run this job "
-              "after the limit resets; the next push to main and the weekly run scan again.")
+              "after the limit resets. This isn't a finding about the skills.")
 
 
 def is_quota(message):
     return QUOTA_MARKER in str(message).lower()
+
+
+def local_secrets():
+    """Return a finding for every line the scanner would redact as a secret before uploading."""
+    try:
+        from agent_scan.skill_client import collect_skill_files
+    except ImportError as e:
+        print(f"error: can't import the scanner's redaction ({e}); pip install snyk-agent-scan==0.7.2 "
+              "into the Python running this script", file=sys.stderr)
+        sys.exit(2)
+    findings = []
+    for skill in sorted(p for p in SKILLS_DIR.iterdir() if p.is_dir()):
+        for file in collect_skill_files(str(skill)):
+            for number, line in enumerate(file.content.split("\n"), 1):
+                at = line.find(SECRET_MARKER)
+                if at >= 0:
+                    findings.append((rel(skill / file.path), number,
+                                     f"{skill.name}: Hardcoded secret. The scanner redacts this line as "
+                                     f"\"{line[max(0, at - 60):at + 60].strip()}\", which Snyk rates high. Remove the "
+                                     "secret, or reword the text if it's only a long identifier."))
+    return findings
 
 
 def run_scan():
@@ -142,7 +172,8 @@ def judge(data):
                 blocking = risk in BLOCKING_RISKS or score >= HIGH_SCORE
                 locs = info.get("locations") or []
                 start = (locs[0] or {}).get("start", {}) if locs else {}
-                where = rel(start["path"]) if start.get("path") else rel(skill_md)
+                # Snyk gives paths relative to the skill; joining keeps an absolute one as is.
+                where = rel(skill_md.parent / start["path"]) if start.get("path") else rel(skill_md)
                 line = start.get("line")
                 finding = (where, line, f"{name}: {LABELS.get(risk, risk)} ({band(score)}, score {score}). "
                                         f"{(info.get('evidence') or '').strip()}")
@@ -153,7 +184,7 @@ def judge(data):
 
 
 def report(rows, failures, warnings, errors, skipped=()):
-    for level, items in (("error", errors), ("error", failures), ("warning", warnings), ("warning", skipped)):
+    for level, items in (("error", errors), ("error", failures), ("error", skipped), ("warning", warnings)):
         for where, line, msg in items:
             print(f"{level.upper():7} {where}{':' + str(line) if line else ''}  {msg}")
             if IN_ACTIONS:
@@ -161,7 +192,7 @@ def report(rows, failures, warnings, errors, skipped=()):
                 print(f"::{level}{' ' + loc if loc else ''}::{gh_escape(msg)}")
     scanned = any(r[1] != "not scanned" for r in rows)
     verdict = ("FAIL" if failures or errors else "NOT SCANNED" if skipped and not scanned
-               else "WARN" if warnings or skipped else "PASS")
+               else "PARTLY SCANNED" if skipped else "WARN" if warnings else "PASS")
     print(f"\nSnyk Agent Scan: {verdict} — {len(failures)} blocking, {len(warnings)} warning(s), "
           f"{len(errors)} scan error(s), {len(skipped)} not scanned (daily limit)")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -171,7 +202,7 @@ def report(rows, failures, warnings, errors, skipped=()):
             f.write(f"{len(failures)} blocking, {len(warnings)} warning(s), {len(errors)} scan error(s). "
                     "Blocking = what skills.sh marks FAIL.\n\n")
             if skipped:
-                f.write(f"> [!WARNING]\n> {QUOTA_NOTE}\n\n")
+                f.write(f"> [!CAUTION]\n> {QUOTA_NOTE}\n\n")
             if rows:
                 f.write("| Skill | Result | Risk | Score | Where |\n| --- | --- | --- | --- | --- |\n")
                 order = {"ERROR": 0, "FAIL": 1, "warn": 2, "not scanned": 3, "pass": 4}
@@ -188,24 +219,34 @@ def report(rows, failures, warnings, errors, skipped=()):
                         loc = f"{where}:{line}" if line else where
                         f.write(f"- `{loc}`: {' '.join(msg.split())}\n")
             f.write("\n")
-    return 1 if failures or errors else 0
+    return 1 if failures or errors or skipped else 0
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--from-stdin", action="store_true",
                     help="judge a saved scanner JSON read from stdin instead of scanning")
+    ap.add_argument("--local-only", action="store_true",
+                    help="only check for text the scanner would redact as a secret; needs no SNYK_TOKEN")
     args = ap.parse_args()
 
     if args.from_stdin:
         raw = sys.stdin.read()
     else:
+        secrets = local_secrets()
+        for where, line, msg in secrets:
+            print(f"ERROR   {where}:{line}  {msg}")
+            if IN_ACTIONS:
+                print(f"::error file={where},line={line}::{gh_escape(msg)}")
+        print(f"Local secret check: {'FAIL' if secrets else 'PASS'} — {len(secrets)} line(s) the scanner would redact")
+        if secrets or args.local_only:
+            return 1 if secrets else 0
         if not os.environ.get("SNYK_TOKEN"):
             print("error: SNYK_TOKEN isn't set; get one at https://app.snyk.io/account", file=sys.stderr)
             return 2
         raw = run_scan()
         if raw is None:
-            return report([], [], [], [], [("skills", None, "Daily usage limit reached; nothing was scanned.")])
+            return report([], [], [], [], [("skills", None, QUOTA_NOTE)])
     try:
         data = json.loads(raw)
         return report(*judge(data))

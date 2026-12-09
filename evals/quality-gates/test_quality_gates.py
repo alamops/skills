@@ -156,6 +156,21 @@ def main():
     if ok.returncode != 0:
         failures.append("suite (clean) exit %d, expected 0:\n%s" % (ok.returncode, ok.stdout))
 
+    # A report that can't be read, or that declares XML entities (a "billion laughs" file),
+    # fails the gate even next to a clean one. HTML quoted in a failure message is fine.
+    case = '<testsuite><testcase name="%s" time="1"><failure><![CDATA[<!DOCTYPE html>]]></failure></testcase>'
+    for label, xml, want in (
+            ("entity", '<!DOCTYPE x [<!ENTITY a "ha">]>' + case % "&a;" + "</testsuite>", "declares the XML entity 'a'"),
+            ("cut-off", case % "t", "can't read"),
+            ("quoted HTML", case % "t" + "</testsuite>", "1 failed")):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = os.path.join(tmp, "report.xml")
+            with open(report, "w") as fh:
+                fh.write(xml)
+            r = run([sys.executable, SCRIPT, "suite", report, os.path.join(reports, "clean-run.json")])
+        if r.returncode != 1 or want not in r.stdout:
+            failures.append("suite (%s report) exit %d, expected 1 and %r:\n%s" % (label, r.returncode, want, r.stdout + r.stderr))
+
     ledgers = os.path.join(HERE, "ledgers")
     g = run([sys.executable, SCRIPT, "ledger", os.path.join(ledgers, "open.md"), "--repo", ledgers])
     for line in LEDGER_MUST:
@@ -177,7 +192,7 @@ def main():
         for f in failures:
             print("  - " + f)
         return 1
-    print("ok: %d wiring, %d hygiene, 3 worktree/--paths, 7 suite, %d ledger expectations hold"
+    print("ok: %d wiring, %d hygiene, 3 worktree/--paths, 10 suite, %d ledger expectations hold"
           % (len(WIRING_MUST) + len(WIRING_MUST_NOT), len(HYGIENE_MUST) + len(HYGIENE_MUST_NOT),
              len(LEDGER_MUST) + len(LEDGER_MUST_NOT) + 3))
     return 0

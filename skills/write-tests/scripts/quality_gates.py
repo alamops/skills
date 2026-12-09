@@ -36,8 +36,8 @@ import os
 import re
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 from collections import defaultdict
+from xml.parsers import expat
 
 CODE_EXT = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".go"}
 TEST_PATH = re.compile(
@@ -471,25 +471,45 @@ def commit_shape(repo, base, head):
 
 # ---------------------------------------------------------------- suite
 
+def refuse_entity(name, *_):
+    raise ValueError("it declares the XML entity %r, which no test report needs" % name)
+
+
 def parse_junit(path):
-    cases = []
+    """Test cases from a JUnit XML report.
+
+    Reports can come from someone else's CI run, and older Pythons expand nested entities
+    without limit, so a tiny file could exhaust memory. Refusing entity declarations stops
+    that before anything expands. A report that can't be read exits 1: skipping it would
+    hide its failures behind the other reports.
+    """
+    cases, stack = [], []
+
+    def start(tag, attrs):
+        if tag == "testcase":
+            try:
+                t = float(attrs.get("time") or 0)
+            except ValueError:
+                t = 0.0
+            cases.append({"suite": attrs.get("file") or attrs.get("classname") or "?",
+                          "name": attrs.get("name") or "?", "status": "passed", "time": t})
+        elif stack and stack[-1] == "testcase":
+            if tag in ("failure", "error"):
+                cases[-1]["status"] = "failed"
+            elif tag == "skipped" and cases[-1]["status"] == "passed":
+                cases[-1]["status"] = "skipped"
+        stack.append(tag)
+
+    parser = expat.ParserCreate()
+    parser.EntityDeclHandler = refuse_entity
+    parser.StartElementHandler = start
+    parser.EndElementHandler = lambda tag: stack.pop()
     try:
-        root = ET.parse(path).getroot()
-    except ET.ParseError as e:
-        sys.stderr.write("cannot parse %s: %s\n" % (path, e))
-        return cases
-    for tc in root.iter("testcase"):
-        status = "passed"
-        if tc.find("failure") is not None or tc.find("error") is not None:
-            status = "failed"
-        elif tc.find("skipped") is not None:
-            status = "skipped"
-        try:
-            t = float(tc.get("time") or 0)
-        except ValueError:
-            t = 0.0
-        suite = tc.get("file") or tc.get("classname") or "?"
-        cases.append({"suite": suite, "name": tc.get("name") or "?", "status": status, "time": t})
+        with open(path, "rb") as fh:
+            parser.ParseFile(fh)
+    except (expat.ExpatError, ValueError) as e:
+        print("suite: can't read %s: %s" % (path, e))
+        sys.exit(1)
     return cases
 
 
