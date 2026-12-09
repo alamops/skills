@@ -101,7 +101,7 @@ fine place to test *those*.
 
 - **`fixture/*.patch`** — a small service (base commit plus one feature commit) with planted defects: an exported-but-uncalled digest, unread config keys, a hard-coded config default, an unscoped `LIMIT 1` authorization lookup, a fail-open webhook secret, a `===` signature compare, a floating poll loop, an unguarded async interval, a silent test guard, a laptop path cited as the spec, and an env read outside config.
 - **`reports/`** — a red JUnit run (failure, skip, a 0 ms DB suite), a baseline with one more suite, and a clean run.
-- **`test_quality_gates.py`** — rebuilds the fixture repo in a temp dir with `git am`, runs `wiring`, `hygiene` and `suite`, and checks each planted lead is reported and the known false positives (helpers used only inside their own file, a `catch` whose body starts on the next line) stay quiet.
+- **`test_quality_gates.py`** — rebuilds the fixture repo in a temp dir with `git am`, runs `wiring`, `hygiene`, `suite` and `ledger` (on the tables in `ledgers/`), and checks each planted lead is reported and the known false positives (helpers used only inside their own file, a `catch` whose body starts on the next line) stay quiet.
 
 ```sh
 python3 evals/quality-gates/test_quality_gates.py

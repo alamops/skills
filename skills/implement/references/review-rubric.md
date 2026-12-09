@@ -14,7 +14,7 @@ For every finding, give:
 - `file:line`;
 - the mechanism;
 - a **concrete scenario**: who does what, in which state, and what goes wrong;
-- a concrete fix, starting with the rule that has to hold. If the fix turns an existing helper into a gate, read the helper, list the inputs it gets wrong, and say what yes, no and can't-tell each do. If you haven't checked, give only the rule and leave the mechanism to the fixer;
+- the fix: the rule that has to hold, and the test that would prove it. A mechanism is optional, and marked *untested* unless you ran it. Suggest one only if you can say who else reads the state it changes, who waits if it puts someone first, where the data it moves ends up, what it does with an input that fails every time, and, if it turns an existing helper into a gate, which inputs that helper gets wrong and what yes, no and can't-tell each do;
 - above nit, a **Siblings checked** line: each other path that writes or reads the same value or reaches the same action, marked ✔ handled, ✘ same bug, or n/a. ✘ siblings are part of this finding, so the fix covers them.
 
 If you can't build a scenario, list it as a question instead. A race or ordering finding is must-fix only after you trace every guard that runs before the racy line (claims, locks, "already running" checks) and show a production sequence that passes them all. Otherwise rate it should-fix and state the open question. At the top of your report, state which rubric you used.
@@ -81,6 +81,7 @@ Walk every changed file and check each of the following.
   - Guard `JSON.parse` in event listeners.
   - No CPU-heavy synchronous work on a latency-sensitive event loop.
 - **Retries.** Each needs a cap, backoff with jitter, and a terminal state that alerts. Re-creating an external object after a timeout must look it up first. Infrastructure hiccups must not spend a job's attempts, but an uncounted failure still needs its own bound that ends in the failed state and alerts. Poison messages must not be deleted with only a log line. Every non-terminal state needs a timeout or sweeper. Limits must agree across components.
+- **Work that runs again and again** (a sync, a queue, a budget, an expiry clock, a mark one run leaves for the next). Simulate it over 100 runs or more, with each failure happening once and then on every run. Nothing valid is deleted, what's gone is removed on time, every item and tenant gets its turn, and every mark clears. If you can't run it, say so.
 - **Cleanup parity.** Every path that ends a resource (complete, cancel, supersede, expire, crash, revoke) does the same cleanup.
 - **Clocks and caches.** Pick one clock (database or app). Orderings need a unique tiebreaker. Caches need a TTL and must not cache errors.
 

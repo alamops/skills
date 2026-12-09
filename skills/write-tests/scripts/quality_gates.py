@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mechanical quality gates for a change: wiring, diff hygiene, and test-run sanity.
+"""Mechanical quality gates for a change: wiring, diff hygiene, test-run sanity, open ledgers.
 
 Shared by the alamops code-review, implement, execute-plan, test-loop and write-tests
 skills. Every copy under skills/*/scripts/ must stay byte-identical; edit the one in
@@ -16,6 +16,10 @@ Subcommands
   suite    Reads JUnit XML and/or Jest/Vitest JSON reports and flags a green run that
            didn't really run: failures, skips, suites whose tests all took ~0 ms, a test
            count that dropped against a baseline report, and missing required env vars.
+  ledger   Reads the markdown ledgers a plan or fix round keeps and lists every row that
+           isn't closed: findings still open, partial, or "fixed" with no proof or no second
+           reader; pinned decisions with no code or test behind them; planned cases not
+           done. Also names each mechanism that had a must-fix in more than one review.
 
 Output is plain text grouped by check, with path:line anchors. These are LEADS, not
 verdicts: every hit needs a human or model to confirm it against the code. Heuristics are
@@ -617,6 +621,130 @@ def scan_silent_guards(root):
     return out
 
 
+# ---------------------------------------------------------------- ledgers
+
+BLANK = {"", "-", "\u2013", "\u2014", "?", "n/a", "none", "tbd", "todo", "pending", "no", "nobody"}
+NOT_CLOSED = re.compile(r"^(not (built|done|started|run|fixed)|open|partial|partly|tbd|todo|pending|waiting|in progress)\b", re.I)
+CITED_LINE = re.compile(r"([\w@./\[\]()+-]+\.[A-Za-z]\w*):(\d+)")
+SERIOUS = re.compile(r"blocker|must|security|critical|high", re.I)
+
+
+def md_tables(path):
+    """Yield (header cells in lower case, [(line number, cells), ...]) for each table in a markdown file."""
+    with open(path, errors="replace") as fh:
+        lines = fh.read().splitlines()
+
+    def cells(line):
+        row = re.sub(r"\\\|", "\0", line.strip()).strip("|").split("|")
+        return [c.replace("\0", "|").strip(" *`") for c in row]
+
+    i, fenced = 0, False
+    while i < len(lines):
+        if lines[i].lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        rule = lines[i + 1].strip() if i + 1 < len(lines) else ""
+        if not fenced and lines[i].lstrip().startswith("|") and re.match(r"^\|?\s*:?-{2,}", rule):
+            head, rows = [c.lower() for c in cells(lines[i])], []
+            i += 2
+            while i < len(lines) and lines[i].lstrip().startswith("|"):
+                rows.append((i + 1, cells(lines[i])))
+                i += 1
+            yield head, rows
+        else:
+            i += 1
+
+
+def column(head, *names):
+    for n in names:
+        for i, h in enumerate(head):
+            if h.startswith(n):
+                return i
+    return None
+
+
+def missing_citations(repo, text):
+    """Cited path:line anchors that don't exist (file gone, or shorter than the line)."""
+    out = []
+    for path, line in CITED_LINE.findall(text):
+        full = os.path.join(repo, path)
+        try:
+            with open(full, errors="replace") as fh:
+                if sum(1 for _ in fh) < int(line):
+                    out.append("%s:%s is past the end of the file" % (path, line))
+        except OSError:
+            out.append("%s doesn't exist" % path)
+    return out
+
+
+def cmd_ledger(a):
+    open_rows, seen, counts = [], defaultdict(list), defaultdict(int)
+    for path in a.files:
+        try:
+            tables = list(md_tables(path))
+        except OSError as e:
+            sys.stderr.write("can't read %s: %s\n" % (path, e.strerror))
+            return 2
+        for head, rows in tables:
+            mech, state, built = column(head, "mechanism"), column(head, "state"), column(head, "built at")
+            case, result = column(head, "case"), column(head, "test name", "result")
+            kind = ("finding" if mech is not None and state is not None else
+                    "decision" if built is not None else
+                    "case" if case == 0 and result is not None else None)
+            if not kind:
+                continue
+            for ln, row in rows:
+                row = row + [""] * (len(head) - len(row))
+                counts[kind] += 1
+                why = []
+                if kind == "finding":
+                    sev, st = column(head, "severity"), row[state]
+                    serious = bool(sev is not None and SERIOUS.search(row[sev]))
+                    if serious and row[mech].lower() not in BLANK and not st.lower().startswith("not a defect"):
+                        # R2-M1a and R2-M1b are two paths of one finding; R2 is the review it came from.
+                        rid = re.sub(r"(?<=\d)[a-z]$", "", (row[0].split() or ["?"])[0].strip("*`.:,"))
+                        if rid not in seen[row[mech].lower()]:
+                            seen[row[mech].lower()].append(rid)
+                    if st.lower().startswith("fixed"):
+                        proof, reader = column(head, "proof", "test"), column(head, "read by")
+                        if proof is None or row[proof].lower() in BLANK:
+                            why.append("fixed, but no proof")
+                        if reader is None or row[reader].lower() in BLANK:
+                            why.append("fixed, but nobody else read it")
+                    elif st.lower().startswith("accepted"):
+                        if serious and "owner" not in st.lower():
+                            why.append("a must-fix can only be accepted by the owner")
+                    elif not st.lower().startswith("not a defect"):
+                        why.append("state: %s" % (st or "empty"))
+                elif kind == "decision":
+                    test = column(head, "test", "proof")
+                    for i, name in ((built, "code"), (test, "test")):
+                        if i is not None and (row[i].lower() in BLANK or NOT_CLOSED.match(row[i])):
+                            why.append("no %s" % name)
+                    why += missing_citations(a.repo, row[built])
+                elif row[result].lower() in BLANK or NOT_CLOSED.match(row[result]):
+                    why.append(row[result] or "empty")
+                if why:
+                    open_rows.append((kind, "%s:%d  %s: %s" % (path, ln, row[0][:90] or "(no id)", "; ".join(why))))
+    for kind in ("finding", "decision", "case"):
+        hits = [t for k, t in open_rows if k == kind]
+        if hits:
+            print("[open %s rows] %d of %d" % (kind, len(hits), counts[kind]))
+            for t in hits:
+                print("  " + t)
+    repeats = {m: ids for m, ids in seen.items() if len({i.rpartition("-")[0] for i in ids}) > 1}
+    if repeats:
+        print("[repeat mechanism] don't patch these again: simplify the design, or take it to the owner")
+        for m, ids in sorted(repeats.items()):
+            print("  %s: must-fixes in more than one review (%s)" % (m, ", ".join(ids)))
+    if not counts:
+        print("no ledger table found: a finding ledger has Mechanism and State columns, a decision ledger "
+              "has Built at, a case ledger starts with Case")
+        return 1
+    if not open_rows:
+        print("ok: every row is closed (%s)" % ", ".join("%d %s" % (n, k) for k, n in sorted(counts.items())))
+    return 1 if open_rows else 0
+
+
 # ---------------------------------------------------------------- cli
 
 def main(argv=None):
@@ -649,6 +777,11 @@ def main(argv=None):
     s.add_argument("--zero-ms", type=float, default=1.0, help="per-test time treated as 'didn't run' (ms)")
     s.add_argument("--min-suite", type=int, default=2, help="minimum passing tests for a suite to be flagged")
     s.set_defaults(func=cmd_suite)
+
+    g = sub.add_parser("ledger", help="ledger rows that aren't closed, and mechanisms fixed more than once")
+    g.add_argument("files", nargs="+", help="markdown files holding finding, decision or case ledgers")
+    g.add_argument("--repo", default=".", help="repository path the cited file:line anchors are checked in (default: .)")
+    g.set_defaults(func=cmd_ledger)
 
     a = p.parse_args(argv)
     return a.func(a)

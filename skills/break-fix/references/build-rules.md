@@ -13,6 +13,7 @@ When a rule conflicts with the repo's own written conventions (CLAUDE.md, lesson
 - Database and transactions (`data`)
 - External calls, retries and idempotency (`external`)
 - Background work, timers and multiple instances (`concurrency`)
+- Work that runs again and again (`external`, `concurrency`, `state`)
 - State and lifecycles (`state`)
 - Caches, time and ordering (`data`, `concurrency`)
 - Client apps, platforms and lifecycles (`platform`)
@@ -111,6 +112,31 @@ Assume at least two instances, and a rolling deploy where old and new code run s
 - **Guard listeners.** `JSON.parse` and friends inside an event listener need a try, or one bad payload kills the process.
 - **Health checks report this instance's health**, not "am I the leader". Know what consumes each endpoint.
 
+## Work that runs again and again (`external`, `concurrency`, `state`)
+
+This covers a sync, a sweep, a queue, a poller, a shared budget or quota, an expiry clock, and a mark that one run leaves for the next. Such code is right or wrong over weeks, and a test that runs it once can't tell. Before you write or change one, do both steps and put the results in your report.
+
+**1. Answer these five, with numbers from the code.**
+
+- **Order.** Which items does a run take first, and where does the next run pick up?
+- **Cost.** What does a run cost at ten times today's volume, against its cap, budget and time limit?
+- **Turns.** When the budget runs out, who waits, and when is it their turn? Whoever you put first, someone else now waits longer. Name them.
+- **Clocks.** What starts each clock, what restarts it, and does it run while nothing is being learned?
+- **Marks.** List every way a run can end, and whether it clears each mark, hold or flag. For each way that leaves one on, say what happens to everything that reads it if every run from now on ends that way. One item that always fails is enough to cause that.
+
+**2. Run it forward.** Drive the real job from its real entry point, and fake only the outside service, the database and the clock. Run it enough times to pass every cap and every deadline twice, 100 runs or more. Simulate each event below two ways: it happens **once**, and it happens **on every run from then on**. The second is the one people leave out.
+
+- One item fails, at each step in turn: listing, checking, fetching, writing. Then a dozen items do.
+- Everything fails: an outage, an expired login.
+- The run is cut short, by a rate limit or the time budget.
+- Access is lost, and later only part of it comes back.
+- A person changes the selection, pauses or restores something while a run is in progress.
+- One container is huge and another tiny, and a second tenant shares the budget.
+
+After each one, check that nothing valid was deleted or hidden, that what's really gone is removed by the time you promised, that every item and tenant gets its turn, and that every mark clears. Keep the runs that found something as tests.
+
+A reminder job that emails overdue customers, 50 a run, oldest invoice first, passes every single-run test. Run forward with 50 addresses that always bounce, it never emails anyone else.
+
 ## State and lifecycles (`state`)
 
 - **One writer per state column**: the transition table. New entities get one too.
@@ -199,7 +225,7 @@ The operating system, browser or runtime has rules the code can't see, and they 
 Run this after the code is written and before you report back. Report each step's result.
 
 1. **Re-read your diff** (`git diff -- <owned files>`) as a reviewer would, top to bottom. Most "how did I miss that" defects are visible on a second read.
-2. **Walk every flow your task touches**, from start to finish. Check the happy path, each failure state, each command after each other command, cancel and close scope, cache expiry, and gates reopening. For a lookup, check what "unknown" does. For a check you added, list what it now refuses that used to work. For UI, check each dialog transition, a remount, coming back from Settings, and sign-out then sign-in as someone else. Write one line per flow saying what happens.
+2. **Walk every flow your task touches**, from start to finish. Check the happy path, each failure state, each command after each other command, cancel and close scope, cache expiry, and gates reopening. For a lookup, check what "unknown" does. For a check you added, list what it now refuses that used to work. For work that runs again and again, give the five answers and what running it forward showed. For UI, check each dialog transition, a remount, coming back from Settings, and sign-out then sign-in as someone else. Write one line per flow saying what happens.
 3. **Run the gates on your files**:
    `python3 <skill>/scripts/quality_gates.py hygiene --worktree --paths <owned files>` and `wiring --worktree --paths <owned files>`.
    Fix every hit that's real. For each hit you leave, say why it isn't a defect.

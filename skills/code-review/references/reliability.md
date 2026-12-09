@@ -17,6 +17,7 @@ If it isn't written down anywhere, that's a question for the author, and several
 - Transactions and locks
 - Connection pools
 - Loops, timers and supervision
+- Work that runs again and again
 - Retries, idempotency and dead ends
 - Resource lifecycle and cleanup parity
 - Time, ordering and caching
@@ -75,6 +76,29 @@ One process with one event loop still has races. Every `await`, callback, timer 
 - **Listeners that can throw.** An unguarded `JSON.parse` on a notification payload inside an event listener can crash the process.
 - **Blocking work.** CPU-heavy synchronous work (parsing a large codebase, compressing, crypto) on the event loop of a process that also answers heartbeats and runs the leader probe. Move it to a worker thread, or measure it and record the number.
 - **Re-entrancy.** A scheduler that starts a full pass on every notification, with no single-flight, on a small pool.
+
+## Work that runs again and again
+
+A sync, a sweep, a queue, a poller, a shared budget, an expiry clock, or a mark one run leaves for the next. These look right on a read, because a read follows one run, and the defects show up on the fifth or the fiftieth. Simulate them in the first review, not after a fix round has already gone wrong.
+
+**Answer from the code:**
+
+- **Order.** Which items does a run take first, and where does the next run pick up?
+- **Cost.** What does a run cost at ten times the volume, against its cap, budget and time limit?
+- **Turns.** When the budget runs out, who waits, and does their turn ever come?
+- **Clocks.** What starts and restarts each clock, and does it run while nothing is being learned?
+- **Marks.** Which ways a run can end leave each mark, hold or flag on, and what breaks if every run ends that way? One item that always fails is enough to cause that.
+
+**Then run it forward** in a scratch copy. Drive the real job, with the outside service, the database and the clock faked, past every cap and deadline twice (100 runs or more). Simulate each event both happening once and happening on every run from then on:
+
+- one item failing at each step in turn (listing, checking, fetching, writing), then a dozen;
+- a full outage;
+- a run cut short;
+- access lost, then partly returned;
+- a person changing the selection or restoring something during a run;
+- one huge container next to a tiny one, with a second tenant in the same budget.
+
+A finding is anything valid that got deleted or hidden, anything gone that's never removed, an item or tenant that never gets its turn, or a mark that never clears. Report the simulated run as the scenario, and keep the script where the fixer can run it. Run your own suggested fix through the same simulation before you write it down. A job you couldn't simulate goes in the header as not simulated.
 
 ## Retries, idempotency and dead ends
 

@@ -119,7 +119,9 @@ Each correctness pass also reads **every changed hunk** in its area and asks §5
 
 **Size correctness passes by changed lines, not by subsystem.** Keep each one to roughly 1,500 changed lines of logic. Split a big subsystem by file group, and give a single huge file to its own pass. A reviewer given a 300-line diff tends to catch these line-level bugs. Given 5,000 lines, it skims, and these are the bugs it drops first. Tests, fixtures and docs go to the pass that owns the code they cover, so it can check them against that code.
 
-**Count before you brief.** Measure the changed logic lines (`git diff --numstat`, leaving out tests, fixtures, docs and generated files). You need at least that number divided by 1,500 correctness passes, rounded up, on top of the dimension and interaction passes. Write both numbers in the report header. Six passes in total over 7,800 logic lines feels thorough and isn't. In one build reviewed that way, the third review round found 14 defects in code the first round had already read.
+**Count before you brief.** Measure the changed logic lines (`git diff --numstat`, leaving out tests, fixtures, docs and generated files). You need at least that number divided by 1,500 correctness passes, rounded up, on top of the dimension and interaction passes. Write both numbers in the report header. Six passes in total over 7,800 logic lines feels thorough and isn't.
+
+**If you'll run fewer passes than that, say what went unread.** Name the areas that got a light read in the header. "0 must-fix" and the verdict don't cover them, so don't approve the whole change: ask for it in slices, or for another review of those areas.
 
 **Interaction passes** go one new entity or one new axis at a time. A new entity is a new kind of thing that lives among existing ones: a new task kind, a child record, a new job type. A new axis is a new input that now changes a default: a sign-in class, a tier, a region. Each pass lists the existing mechanisms the new thing meets, read from the repo's lifecycle docs and state machine, not from the diff, and walks each pairing end to end:
 
@@ -148,7 +150,7 @@ Without a sub-agent tool, or when the run forbids spawning, run the passes yours
 
 ## 4. Re-review: a fix round against an earlier review
 
-When an earlier review exists, the re-review has two jobs, in this order. The earlier review can be PR comments, a pasted review, a `docs/reviews/` file, or a fix plan with a finding map.
+When an earlier review exists, the re-review has two jobs, in this order. The earlier review can be PR comments, a pasted review, a `docs/reviews/` file, or a fix plan with a finding ledger.
 
 **1. Score every earlier finding at the new head**: *fixed*, *partial*, *not fixed*, or *regressed*.
 
@@ -160,6 +162,7 @@ When an earlier review exists, the re-review has two jobs, in this order. The ea
 **2. Review what the fix round introduced.** Fix rounds go wrong in predictable ways. Check each:
 
 - **A fix that changed what a state means.** The fix changed when a field is written, what a state means, or who may read it. Grep every reader of that field and its accessors, and check each still holds. Fixes that change shared state are where the next round's findings come from: a payload trimmed of archived items that unarchive still needed, a refusal tightened until it blocks a valid retry, a settle moved earlier that now races the retry it used to follow.
+- **The same mechanism again.** Before writing a must-fix, check whether an earlier round already fixed one in the same mechanism (the same sync, the same gate, the same clock). If the branch keeps a finding ledger, `python3 scripts/quality_gates.py ledger <file>` lists them. A second must-fix there means the design has more states than anyone can hold, and one more patch adds another. Say so at the top of the report. Give the options: a simpler design with fewer states, or a control a person uses instead of the automatic rule. Name the decision the owner has to make.
 - **A helper promoted to a gate.** The fix added a refusal or an abort that rests on an existing parser, matcher or lookup. Read that helper and the steps that feed it, and list the inputs they get wrong. Then take inputs that worked before the fix (content that contains a marker the parser looks for, the smallest and largest sizes, a state the helper can't read) through both versions. One that used to work and is now refused by mistake is a new finding, even when the original is *fixed*, and even when an earlier review prescribed the check.
 - **A test deleted or rewritten along with its rule.** For each test the fix round removed or rewrote, find the test that now pins the rule it pinned. If there isn't one, check the rule still holds at the head. A fix that removes the test is the fix most likely to break the rule unnoticed.
 - **One exit fixed of many.** If the finding's exit table has a row the fix didn't change, the finding is *partial*.
@@ -208,6 +211,7 @@ Flow-level reading catches wrong intent. These questions catch code that looks r
 - **Every input transform at the edge** (a trim, sanitize or normalize in a keystroke handler or request parser). Does the canonical path still see what the user gave? Transforming in two places means the validator checks a different value from the one the user typed.
 - **Every decision that rests on a lookup.** What happens when the lookup fails, times out, or runs where the data isn't loaded (a headless task, a cold start)? If "unknown" lands in the "no" branch, and that branch stops, deletes, revokes or signs out, a network blip does it for real.
 - **Every input sent to something the code doesn't own** (keys to a terminal app, clicks on a page, commands to a device). What state is the target in when the first one arrives? Walk the sequence from a state a person left, one a crashed or half-finished run left, and the previous step's screen still showing, using what the plan, docs or captures say the real program does. Does each reader of that screen report "not here" on every other screen?
+- **Every loop, sync or job with a cap, a cursor, a budget, a queue order or a clock.** Reading it once tells you about one run. Simulate it over many, from the first review on: see *Work that runs again and again* in `references/reliability.md`.
 - **Every ordered rule list** (early returns, a `switch`, first-match routing). Take each case the spec, plan or a comment says must hold, and check it reaches its rule instead of returning on an earlier one. A rule order that contradicts the plan's own assumptions ships with green tests, because the tests were written from the same order.
 - **Every local flag next to a shared hook, store or gate.** It's a second writer for state the hook owns. Can the hook's state change by itself (its dialog closes because the permission was granted) while the local flag stays set?
 
@@ -405,7 +409,15 @@ Give each finding an ID by severity: `B1`, `M1`, `S1`, `N1`. IDs let a fix round
 
 **Every finding above nit lists the siblings you checked.** A *Siblings checked* line names each other path that writes or reads the same value, or reaches the same action, marked ✔ handled, ✘ same bug, or n/a. ✘ siblings belong to this finding: same mechanism, same fix, listed so the fix covers all of them. A finding without the line gets fixed at the one site it names, and the next round finds the rest: a value fixed on tasks, then on profiles a round later, then on the launch form a round after that.
 
-**A fix you prescribe is a design, and it gets built as written.** If your fix turns an existing helper into a gate ("abort unless the parsed status line says READY"), read that helper first, and the steps that feed it. List the inputs they get wrong, and say what yes, no and can't-tell each do. If you haven't checked, give the rule that has to hold ("never print an order on the wrong stock") and leave the mechanism to the fixer. A check prescribed without reading the parser behind it gets built exactly as asked, refuses input that used to work, and costs another round.
+**A fix you prescribe is a design, and it gets built as written.** The finding is the rule that has to hold ("never print an order on the wrong stock") and the scenario that breaks it. A mechanism is optional, and it's marked *untested* unless you ran it. Before you suggest one, answer these, and if you can't, give only the rule:
+
+- Who else reads the state it changes?
+- If it puts some items, users or jobs first, who now waits?
+- Where does the text or data it moves end up, and who can see it there?
+- What does it do with the smallest input, the largest, and one that fails every time?
+- If it turns an existing helper into a gate ("abort unless the parsed status line says READY"), which inputs do that helper and the steps feeding it get wrong, and what do yes, no and can't-tell each do?
+
+A mechanism prescribed without this gets built exactly as asked, breaks something next to it, and costs another round.
 
 **One defect per ID.** Each finding names one mechanism with one fix. The exception is a single table finding that lists unwired items or unbacked claims of the same kind. Three defects bundled under one ID become one fix-round task that gets one-third done and marked fixed.
 
@@ -422,7 +434,8 @@ Scenario: <who does what, in which state → what goes wrong, concretely>.
 
 Siblings checked: <other path> ✔ / <other path> ✘ same bug / <other path> n/a.
 
-Fix: <the rule that has to hold, the concrete change, and the test that would prove it>.
+Fix: <the rule that has to hold, and the test that would prove it>. <Optional: a
+concrete change, marked "ran it: …" or "untested".>
 ```
 
 When a should-fix list runs long, group it by area (Security / Reliability / Tests / Structure & docs) and keep each item to one or two sentences plus anchors. Nits are one line each.
@@ -490,7 +503,7 @@ Review progress:
 - [ ] Correctness passes ≥ changed logic lines ÷ 1,500, counted before briefing (… lines → … passes)
 - [ ] Interaction pass per new entity or axis (entities: …; axes: …), or none added
 - [ ] All changed files reviewed (dimension passes: …; correctness passes: …)
-- [ ] Every changed hunk asked the *Line by line* questions (awaits, out-of-order writes, queue scope, releases, rollbacks, windows, keys, branches, input transforms, failed lookups, inputs to things the code doesn't own, rule order, local copies of shared state)
+- [ ] Every changed hunk asked the *Line by line* questions (awaits, out-of-order writes, queue scope, releases, rollbacks, windows, keys, branches, input transforms, failed lookups, inputs to things the code doesn't own, work that runs again and again, rule order, local copies of shared state)
 - [ ] Wiring checked (new exports → production callers; objective outputs → production path)
 - [ ] Claims audited against the code at head
 - [ ] Security & trust boundaries swept
@@ -501,7 +514,8 @@ Review progress:
 - [ ] Blast radius traced
 - [ ] Every finding above nit has its *Siblings checked* line; every many-exit finding has its exit table
 - [ ] Every blocker / must-fix re-verified by hand; every race or ordering must-fix traced past each guard before it
-- [ ] Every prescribed fix that adds a gate: helper read, yes / no / can't-tell stated, or only the rule given
+- [ ] Every sync, queue, budget or clock in the diff run forward, or listed as not simulated
+- [ ] Every prescribed mechanism: the five questions answered and marked run or untested, or only the rule given
 - [ ] Severities calibrated: no finding with a user-visible scenario rated nit
 - [ ] Report written
 ```
@@ -513,7 +527,8 @@ Review progress:
 
 Reviewed at head `<sha>` against `<base>` at `<sha>`. <How: one pass, or N
 read-only passes (names); for a large change, the changed logic lines and the
-correctness pass count they called for>. <What was re-verified by hand>. <What was not run:
+correctness pass count they called for and how many ran, with the areas that got a
+light read>. <What was re-verified by hand>. <What was not run:
 CI, migrations, plan/apply, the e2e suite>.
 
 **Does:**
