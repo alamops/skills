@@ -55,6 +55,7 @@ LEDGER_MUST = [
     "D4 three gift cards at most: cap.ts:99 is past the end of the file",
     "sign in, then out: not done",
     "invoice retry: must-fixes in more than one review (W2-1, R1-M1)",
+    "text spacing: R1-S4, R2-S5",   # should-fixes in two reviews: a family, not a redesign
 ]
 LEDGER_MUST_NOT = [
     "W2-1a:",         # fixed, with proof and a reader
@@ -84,8 +85,267 @@ def section(output, header):
     return "\n".join(lines)
 
 
+def barrier_and_brief(failures):
+    """barrier records runs and meets a wave only on the tree it ran on; ledger checks wave commits
+    against the log; brief checks a brief against the plan's task row and section 7."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = os.path.join(tmp, "shop")
+        os.makedirs(os.path.join(repo, "src"))
+        os.makedirs(os.path.join(repo, "docs", "plans"))
+        env = dict(os.environ, GIT_AUTHOR_NAME="fixture", GIT_AUTHOR_EMAIL="f@example.com",
+                   GIT_COMMITTER_NAME="fixture", GIT_COMMITTER_EMAIL="f@example.com")
+        plan = os.path.join(repo, "docs", "plans", "gift-cards.md")
+
+        def write(rel, text):
+            with open(os.path.join(repo, rel), "w") as fh:
+                fh.write(text)
+
+        def commit(msg):
+            run(["git", "add", "-A"], cwd=repo, env=env)
+            run(["git", "commit", "-q", "-m", msg], cwd=repo, env=env)
+
+        def gate(*args):
+            return run([sys.executable, SCRIPT] + list(args), cwd=repo)
+
+        run(["git", "init", "-q", "-b", "main"], cwd=repo)
+        write("src/main.ts", "export {}\n")
+        commit("base")
+        base = run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+        with open(os.path.join(HERE, "plans", "gift-cards.md")) as fh:
+            write("docs/plans/gift-cards.md", fh.read().replace("{BASE}", base))
+
+        # Wave 1: 600 lines, the barrier passes, committed without a review.
+        write("src/cards.ts", "".join("export const c%d = %d\n" % (i, i) for i in range(600)))
+        b = gate("barrier", "--plan", plan, "--wave", "1", "--", "echo", "unit", "3", "pass")
+        if b.returncode != 0 or "barrier met for wave 1" not in b.stdout:
+            failures.append("barrier (wave 1, planned command) exit %d:\n%s" % (b.returncode, b.stdout + b.stderr))
+        commit("wave 1: card balances")
+        g = gate("ledger", plan)
+        if "wave 1: " not in g.stdout or "no review recorded" not in g.stdout or "never ran" in g.stdout:
+            failures.append("ledger should flag only wave 1's missing review:\n" + g.stdout)
+        b = gate("barrier", "--plan", plan, "--wave", "1", "--reviewed-by", "wave reviewer, rows W1-* in the findings",
+                 "--", "sh", "-c", "echo unit 3 pass")
+        if b.returncode != 0:
+            failures.append("barrier (wave 1 rerun via sh -c) exit %d:\n%s" % (b.returncode, b.stdout))
+        g = gate("ledger", plan)
+        if "wave 1" in g.stdout:
+            failures.append("ledger still flags wave 1 after a reviewed barrier on the committed tree:\n" + g.stdout)
+
+        # Wave 2: a smaller run doesn't meet the barrier; an edit after it is caught at commit.
+        write("src/main.ts", "import './routes'\n")
+        b = gate("barrier", "--plan", plan, "--wave", "2", "--", "echo", "unit", "3", "pass")
+        if b.returncode != 1 or "`test -f src/main.ts` hasn't run" not in b.stdout:
+            failures.append("barrier (wave 2, one of two commands) should not be met:\n" + b.stdout)
+        b = gate("barrier", "--plan", plan, "--wave", "2", "--", "echo", "unit")
+        if "isn't one of wave 2's planned barrier commands" not in b.stdout or b.returncode != 1:
+            failures.append("barrier (wave 2, a smaller run) not called out:\n" + b.stdout)
+        b = gate("barrier", "--plan", plan, "--wave", "2", "--", "test", "-f", "src/main.ts")
+        if b.returncode != 0:
+            failures.append("barrier (wave 2, both commands passed) exit %d:\n%s" % (b.returncode, b.stdout))
+        write("src/routes.ts", "export const routes = []\n")
+        b = gate("barrier", "--plan", plan, "--wave", "2", "--", "false")
+        if b.returncode != 1 or "passed, but on a tree that has changed since" not in b.stdout:
+            failures.append("barrier after an edit should say the earlier passes don't count:\n" + b.stdout)
+        commit("wave 2: register the card routes")
+        g = gate("ledger", plan)
+        if "committed with changes `echo unit 3 pass` didn't run on: src/routes.ts" not in g.stdout:
+            failures.append("ledger missed a wave committed with changes its barrier didn't run on:\n" + g.stdout)
+        if "docs/plans" in g.stdout.split("didn't run on:", 1)[-1]:
+            failures.append("ledger counted the plan's own barrier rows as unchecked changes:\n" + g.stdout)
+        if g.returncode != 1:
+            failures.append("ledger (barriers open) exit %d, expected 1" % g.returncode)
+        with open(plan) as fh:
+            log = fh.read()
+        if log.count("| 2 | `") != 4 or "| 2 | `false` | 1 |" not in log:
+            failures.append("barrier log rows not written as expected:\n" + log[log.find("## Barrier log"):])
+
+        # Briefs: a complete one passes; one with no build rules and no section 7 doesn't.
+        rules = os.path.join(ROOT, "skills", "execute-plan", "references", "build-rules.md")
+        with open(plan) as fh:
+            s7 = fh.read().split("## 7.", 1)[1].split("## Barrier log")[0]
+        good = ("Objective: card balance. Owned files: `src/cards.ts`. Build rules: read %s, sections Always, "
+                "Background work, timers and multiple instances; Work that runs again and again; State and "
+                "lifecycles; Caches, time and ordering.\nInvariants (plan section 7, pasted):\n## 7.%s\n"
+                "Self-check: run quality_gates.py hygiene and wiring with --paths src/cards.ts.\n" % (rules, s7))
+        write("good-brief.md", good)
+        r = gate("brief", "--plan", plan, "--task", "T1", "good-brief.md")
+        if r.returncode != 0:
+            failures.append("brief (complete) exit %d:\n%s" % (r.returncode, r.stdout + r.stderr))
+        write("bad-brief.md", "Objective: card balance. Owned files: src/cards.ts. Keep balances non-negative.\n")
+        r = gate("brief", "--plan", plan, "--task", "T1", "bad-brief.md")
+        for want in ("no absolute path to references/build-rules.md", "lines of the plan's section 7",
+                     "no self-check"):
+            if want not in r.stdout:
+                failures.append("brief (missing parts) didn't report %r:\n%s" % (want, r.stdout))
+        write("no-state.md", good.replace("State and lifecycles", "state"))
+        r = gate("brief", "--plan", plan, "--task", "T1", "no-state.md")
+        if "not named: State and lifecycles" not in r.stdout:
+            failures.append("brief missed a risk tag's section:\n" + r.stdout)
+        if gate("brief", "--plan", plan, "--task", "T9", "good-brief.md").returncode != 2:
+            failures.append("brief for a task the plan doesn't have should exit 2")
+        if "matches no" in gate("brief", "--plan", plan, "--task", "T1", "good-brief.md").stdout:
+            failures.append("brief misread backticked risk tags")
+        test_brief = good.replace("Owned files: `src/cards.ts`", "Owned files: `src/cards.test.ts`")
+        write("test-brief.md", test_brief)
+        r = gate("brief", "--plan", plan, "--task", "T3", "test-brief.md")
+        if r.returncode != 1 or "not named: Tests you write" not in r.stdout:
+            failures.append("brief for a test task (no Risk column) should ask for the tests section:\n" + r.stdout + r.stderr)
+        write("test-brief.md", test_brief.replace("Caches, time and ordering", "Caches, time and ordering; Tests you write"))
+        if gate("brief", "--plan", plan, "--task", "T3", "test-brief.md").returncode != 0:
+            failures.append("brief for a test task naming its sections should pass")
+        if gate("brief", "--plan", "nowhere.md", "--task", "T1", "good-brief.md").returncode != 2:
+            failures.append("brief with a missing plan should exit 2, not crash")
+    return 23
+
+
+EDGE_PLAN = """# Plan — edges
+
+| Field | Value |
+| --- | --- |
+| Base SHA | `{BASE}` |
+
+## 6. Execution waves
+
+| Wave | Tasks | Exit criteria | **Barrier command** | Checkpoint |
+| --- | --- | --- | --- | --- |
+| Wave 1 | T1 | flag present | `test -f ../flag` | – |
+| 2 (wiring) | T2 | – | `grep -q "export" src/a.ts`, `CI=1 printenv CI` | – |
+| 3 | T3 | – | `touch gen.txt` | – |
+| 4 | T4 | – | `true` | – |
+"""
+
+
+def barrier_edges(failures):
+    """The ways a barrier could read as met when it isn't: a later failure, wave ids spelled another way,
+    a run from a package folder, a command that writes files, no usable Base SHA."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = os.path.join(tmp, "app")
+        os.makedirs(os.path.join(repo, "src"))
+        os.makedirs(os.path.join(repo, "packages", "web"))
+        os.makedirs(os.path.join(repo, "packages", "api"))
+        os.makedirs(os.path.join(repo, "docs", "plans"))
+        env = dict(os.environ, GIT_AUTHOR_NAME="fixture", GIT_AUTHOR_EMAIL="f@example.com",
+                   GIT_COMMITTER_NAME="fixture", GIT_COMMITTER_EMAIL="f@example.com")
+        plan = os.path.join(repo, "docs", "plans", "edges.md")
+
+        def write(rel, text):
+            with open(os.path.join(repo, rel), "w") as fh:
+                fh.write(text)
+
+        def commit(msg):
+            run(["git", "add", "-A"], cwd=repo, env=env)
+            run(["git", "commit", "-q", "-m", msg], cwd=repo, env=env)
+
+        def gate(*args, cwd=repo):
+            return run([sys.executable, SCRIPT] + list(args), cwd=cwd)
+
+        run(["git", "init", "-q", "-b", "main"], cwd=repo)
+        write("src/a.ts", "export {}\n")
+        write("packages/web/x.ts", "1\n")
+        write("packages/api/y.ts", "1\n")
+        commit("base")
+        base = run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+        write("docs/plans/edges.md", EDGE_PLAN.replace("{BASE}", base))
+        flag = os.path.join(tmp, "flag")
+
+        # A pass, then a failure of the same command on the same tree: not met.
+        open(flag, "w").close()
+        if gate("barrier", "--plan", plan, "--wave", "1", "--", "test", "-f", "../flag").returncode != 0:
+            failures.append("barrier: 'Wave 1' in the table, --wave 1, flag present: should be met")
+        os.remove(flag)
+        b = gate("barrier", "--plan", plan, "--wave", "1", "--", "test", "-f", "../flag")
+        if b.returncode != 1 or "failed on its last run" not in b.stdout:
+            failures.append("barrier met after its last run failed:\n" + b.stdout)
+        g = gate("ledger", "--only", "barrier", plan)
+        if "failed on its last run" not in g.stdout:
+            failures.append("ledger missed a barrier whose last run failed:\n" + g.stdout)
+
+        # Wave ids: '2 (wiring)' is wave 2; a wave not in the table is a usage error.
+        if gate("barrier", "--plan", plan, "--wave", "9", "--", "true").returncode != 2:
+            failures.append("barrier for a wave the table doesn't have should exit 2")
+        b = gate("barrier", "--plan", plan, "--wave", "2", "--", "grep", "-q", "export", "src/a.ts")
+        if "isn't one of" in b.stdout:
+            failures.append("barrier didn't match a planned command whose quotes the shell removed:\n" + b.stdout)
+        b = gate("barrier", "--plan", plan, "--wave", "2", "--", "CI=1", "printenv", "CI")
+        if b.returncode != 0:
+            failures.append("barrier with an env prefix (wave '2 (wiring)') should be met:\n" + b.stdout + b.stderr)
+
+        # Run from a package folder: an edit elsewhere in the repo still counts.
+        write("packages/api/y.ts", "2\n")
+        b = gate("barrier", "--plan", plan, "--wave", "2", "--repo", os.path.join(repo, "packages", "web"),
+                 "--", "true", cwd=os.path.join(repo, "packages", "web"))
+        if b.returncode != 1 or "changed since" not in b.stdout:
+            failures.append("barrier run from packages/web missed an edit in packages/api:\n" + b.stdout)
+
+        # A command that writes files isn't met on that run.
+        b = gate("barrier", "--plan", plan, "--wave", "3", "--", "touch", "gen.txt")
+        if b.returncode != 1 or "changed files (gen.txt)" not in b.stdout:
+            failures.append("barrier met although the command wrote gen.txt:\n" + b.stdout)
+
+        # Commits: lines summed over every commit of a wave, files the barrier saw but the commit left out.
+        os.remove(os.path.join(repo, "gen.txt"))
+        write("src/big.ts", "".join("export const b%d = %d\n" % (i, i) for i in range(600)))
+        write("notes.md", "scratch\n")
+        if gate("barrier", "--plan", plan, "--wave", "4", "--", "true").returncode != 0:
+            failures.append("barrier (wave 4) should be met")
+        run(["git", "add", "src/big.ts"], cwd=repo, env=env)
+        run(["git", "commit", "-q", "-m", "wave 4: big"], cwd=repo, env=env)
+        write("src/a.ts", "export {}\n// lint\n")
+        run(["git", "add", "src/a.ts"], cwd=repo, env=env)
+        run(["git", "commit", "-q", "-m", "wave 4: fix lint"], cwd=repo, env=env)
+        g = gate("ledger", "--only", "barrier", plan)
+        if "601 lines added and no review recorded" not in g.stdout:
+            failures.append("ledger didn't sum a wave's commits for the review threshold:\n" + g.stdout)
+        if "ran with files the commit leaves out: notes.md" not in g.stdout:
+            failures.append("ledger misreported a file the barrier saw and the commit left out:\n" + g.stdout)
+
+        # No usable Base SHA: say so instead of skipping every commit check.
+        with open(plan) as fh:
+            text = fh.read()
+        write("docs/plans/edges.md", text.replace(base, "TBD"))
+        g = gate("ledger", "--only", "barrier", plan)
+        if "Base SHA is missing" not in g.stdout:
+            failures.append("ledger skipped the commit checks silently with no Base SHA:\n" + g.stdout)
+        g = gate("ledger", "--only", "barrier", "--repo", tmp, plan)
+        if "isn't inside a git repository" not in g.stdout:
+            failures.append("ledger with --repo outside any repository should say so:\n" + g.stdout)
+    return 12
+
+
+LEDGER_EDGES = """# Fix rounds
+
+| ID | Severity | Mechanism | Path and scenario | Proof | Read by | State |
+| --- | --- | --- | --- | --- | --- | --- |
+| R1-N1 | nit | naming | `a` reads oddly | renamed | second reader | fixed |
+| R2-N2 | nit | naming | `b` reads oddly | renamed | second reader | fixed |
+| R1-S1 | should-fix | retry copy | wording | | | accepted by owner |
+| R2-S2 | should-fix | retry copy | wording | | | accepted by owner |
+
+## 7. Lifecycle matrix, as rows
+
+| Mechanism | State | Record it must leave | Built at | Test |
+| --- | --- | --- | --- | --- |
+| Stop | running | stopped row | not built | not built |
+"""
+
+
+def ledger_edges(failures):
+    """Nits and accepted rows don't make a family; a lifecycle matrix written as rows isn't a finding ledger."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "rounds.md")
+        with open(path, "w") as fh:
+            fh.write(LEDGER_EDGES)
+        g = run([sys.executable, SCRIPT, "ledger", "--repo", tmp, path])
+        if "[repeat family]" in g.stdout:
+            failures.append("ledger made a family of nits or accepted rows:\n" + g.stdout)
+        if "state: running" in g.stdout or "no code" not in g.stdout:
+            failures.append("ledger read a lifecycle matrix as a finding ledger:\n" + g.stdout)
+    return 2
+
+
 def main():
     failures = []
+    gate_checks = barrier_and_brief(failures) + barrier_edges(failures) + ledger_edges(failures)
     with tempfile.TemporaryDirectory() as tmp:
         repo = os.path.join(tmp, "fixture")
         os.mkdir(repo)
@@ -192,9 +452,9 @@ def main():
         for f in failures:
             print("  - " + f)
         return 1
-    print("ok: %d wiring, %d hygiene, 3 worktree/--paths, 10 suite, %d ledger expectations hold"
+    print("ok: %d wiring, %d hygiene, 3 worktree/--paths, 10 suite, %d ledger, %d barrier and brief expectations hold"
           % (len(WIRING_MUST) + len(WIRING_MUST_NOT), len(HYGIENE_MUST) + len(HYGIENE_MUST_NOT),
-             len(LEDGER_MUST) + len(LEDGER_MUST_NOT) + 3))
+             len(LEDGER_MUST) + len(LEDGER_MUST_NOT) + 3, gate_checks))
     return 0
 
 

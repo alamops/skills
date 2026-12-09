@@ -13,6 +13,8 @@
 | **R1-M1** | must-fix | invoice retry | a refund during a retry charges again | `refund.test.ts` | second reader | fixed |
 | R1-M2 | must-fix | search | empty query lists every tenant | | | |
 | R1-M3 | must-fix | search | slow on 10 rows | | | not a defect: 2 ms when measured |
+| R1-S4 | should-fix | text spacing | a space lands between two Japanese sentences | `spacing.test.ts` "ja", red before | second reader | fixed |
+| R2-S5 | should-fix | text spacing | words are glued after a hashtag | `spacing.test.ts` "hashtag", red before | second reader | fixed |
 
 ```markdown
 | ID | Severity | Mechanism | Path and scenario | Proof | Read by | State |

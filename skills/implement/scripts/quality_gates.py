@@ -18,8 +18,20 @@ Subcommands
            count that dropped against a baseline report, and missing required env vars.
   ledger   Reads the markdown ledgers a plan or fix round keeps and lists every row that
            isn't closed: findings still open, partial, or "fixed" with no proof or no second
-           reader; pinned decisions with no code or test behind them; planned cases not
-           done. Also names each mechanism that had a must-fix in more than one review.
+           reader; pinned decisions or table rows with no code or test behind them; planned
+           cases not done; waves whose planned barrier failed or never ran on its last run,
+           whose commit holds changes the barrier didn't run on, or whose commits added
+           over 500 lines with no review; a Base SHA it can't use. Also names each
+           mechanism that had a must-fix in more than one review, and each one that had
+           should-fix or worse findings in more than one. --only barrier checks one kind.
+  barrier  Runs one barrier command for a wave, records the command, exit code, last line
+           and working-tree hash in the plan's barrier log, and exits 0 only when the last
+           run of every command the plan's waves table names for that wave passed on this
+           tree, and the command changed no files. A wave not in the table, or a wave with
+           no command in backticks, is a usage error (exit 2).
+  brief    Checks an agent's brief before it is sent: it names the build-rules file and
+           the sections for the task's risk tags, lists the task's owned files, carries
+           every line of the plan's section 7, and names the self-check.
 
 Output is plain text grouped by check, with path:line anchors. These are LEADS, not
 verdicts: every hit needs a human or model to confirm it against the code. Heuristics are
@@ -34,8 +46,12 @@ import fnmatch
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from collections import defaultdict
 from xml.parsers import expat
 
@@ -629,14 +645,16 @@ CITED_LINE = re.compile(r"([\w@./\[\]()+-]+\.[A-Za-z]\w*):(\d+)")
 SERIOUS = re.compile(r"blocker|must|security|critical|high", re.I)
 
 
-def md_tables(path):
-    """Yield (header cells in lower case, [(line number, cells), ...]) for each table in a markdown file."""
+def md_tables(path, raw=False):
+    """Yield (header cells in lower case, [(line number, cells), ...]) for each table in a markdown file.
+
+    Cells lose surrounding spaces, and unless raw, the * and ` around them too."""
     with open(path, errors="replace") as fh:
         lines = fh.read().splitlines()
 
     def cells(line):
         row = re.sub(r"\\\|", "\0", line.strip()).strip("|").split("|")
-        return [c.replace("\0", "|").strip(" *`") for c in row]
+        return [c.replace("\0", "|").strip(" " if raw else " *`") for c in row]
 
     i, fenced = 0, False
     while i < len(lines):
@@ -678,19 +696,25 @@ def missing_citations(repo, text):
 
 def cmd_ledger(a):
     open_rows, seen, counts = [], defaultdict(list), defaultdict(int)
+    family = defaultdict(list)
     for path in a.files:
         try:
             tables = list(md_tables(path))
         except OSError as e:
             sys.stderr.write("can't read %s: %s\n" % (path, e.strerror))
             return 2
+        checked = barrier_checks(a.repo, path) if a.only in (None, "barrier") else None
+        if checked is not None:
+            counts["barrier"] += checked[0]
+            open_rows += [("barrier", "%s  %s" % (path, t)) for t in checked[1]]
         for head, rows in tables:
             mech, state, built = column(head, "mechanism"), column(head, "state"), column(head, "built at")
             case, result = column(head, "case"), column(head, "test name", "result")
-            kind = ("finding" if mech is not None and state is not None else
+            findingish = None not in (mech, state) and (column(head, "severity", "proof", "read by") is not None)
+            kind = ("finding" if findingish else
                     "decision" if built is not None else
                     "case" if case == 0 and result is not None else None)
-            if not kind:
+            if not kind or a.only not in (None, kind):
                 continue
             for ln, row in rows:
                 row = row + [""] * (len(head) - len(row))
@@ -699,11 +723,15 @@ def cmd_ledger(a):
                 if kind == "finding":
                     sev, st = column(head, "severity"), row[state]
                     serious = bool(sev is not None and SERIOUS.search(row[sev]))
-                    if serious and row[mech].lower() not in BLANK and not st.lower().startswith("not a defect"):
+                    counts_toward_family = (sev is None or serious or "should" in row[sev].lower()) and \
+                        not st.lower().startswith("accepted")
+                    if row[mech].lower() not in BLANK and not st.lower().startswith("not a defect"):
                         # R2-M1a and R2-M1b are two paths of one finding; R2 is the review it came from.
                         rid = re.sub(r"(?<=\d)[a-z]$", "", (row[0].split() or ["?"])[0].strip("*`.:,"))
-                        if rid not in seen[row[mech].lower()]:
-                            seen[row[mech].lower()].append(rid)
+                        for ids in (([seen[row[mech].lower()]] if serious else []) +
+                                    ([family[row[mech].lower()]] if counts_toward_family else [])):
+                            if rid not in ids:
+                                ids.append(rid)
                     if st.lower().startswith("fixed"):
                         proof, reader = column(head, "proof", "test"), column(head, "read by")
                         if proof is None or row[proof].lower() in BLANK:
@@ -725,7 +753,7 @@ def cmd_ledger(a):
                     why.append(row[result] or "empty")
                 if why:
                     open_rows.append((kind, "%s:%d  %s: %s" % (path, ln, row[0][:90] or "(no id)", "; ".join(why))))
-    for kind in ("finding", "decision", "case"):
+    for kind in ("barrier", "finding", "decision", "case"):
         hits = [t for k, t in open_rows if k == kind]
         if hits:
             print("[open %s rows] %d of %d" % (kind, len(hits), counts[kind]))
@@ -736,13 +764,444 @@ def cmd_ledger(a):
         print("[repeat mechanism] don't patch these again: simplify the design, or take it to the owner")
         for m, ids in sorted(repeats.items()):
             print("  %s: must-fixes in more than one review (%s)" % (m, ", ".join(ids)))
+    families = {m: ids for m, ids in family.items()
+                if m not in repeats and len({i.rpartition("-")[0] for i in ids}) > 1}
+    if families:
+        print("[repeat family] should-fix or worse findings here in more than one review: fix the rule, not one "
+              "more case. State the rule, list every site or cell from a grep or a grid, and test each one")
+        for m, ids in sorted(families.items()):
+            print("  %s: %s" % (m, ", ".join(ids)))
     if not counts:
         print("no ledger table found: a finding ledger has Mechanism and State columns, a decision ledger "
-              "has Built at, a case ledger starts with Case")
+              "has Built at, a case ledger starts with Case, a barrier log has Wave, Command, Exit and Tree")
         return 1
     if not open_rows:
         print("ok: every row is closed (%s)" % ", ".join("%d %s" % (n, k) for k, n in sorted(counts.items())))
     return 1 if open_rows else 0
+
+
+# ---------------------------------------------------------------- barriers
+
+SHELLS = {"sh", "bash", "zsh", "dash"}
+BACKTICKED = re.compile(r"`([^`]+)`")
+LOG_HEAD = re.compile(r"^\|\s*wave\s*\|\s*command\s*\|\s*exit\s*\|", re.I)
+WAVE_SUBJECT = re.compile(r"wave\s+([0-9A-Za-z][\w-]*(?:\.\d+)*)", re.I)
+ENV_ASSIGN = re.compile(r"^[A-Za-z_]\w*=")
+REVIEW_LINES = 500
+
+
+def git_try(repo, *args):
+    """git's stdout, or None when it fails (not a repo, unknown object)."""
+    try:
+        proc = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True)
+    except OSError:
+        return None
+    return None if proc.returncode else proc.stdout
+
+
+def repo_top(repo):
+    """The repository's top folder, or None when repo isn't inside one. Every tree and diff is taken from here,
+    so running from a package folder doesn't hide edits elsewhere."""
+    top = git_try(repo, "rev-parse", "--show-toplevel") if os.path.isdir(repo) else None
+    return os.path.realpath(top.strip()) if top else None
+
+
+def norm_cmd(text):
+    return " ".join(text.strip().strip("`").split())
+
+
+def cmd_key(text):
+    """What two spellings of one command share: `grep -q "x" f` and grep -q x f are the same run."""
+    t = norm_cmd(text)
+    try:
+        return " ".join(shlex.split(t))
+    except ValueError:
+        return t
+
+
+def norm_wave(text):
+    """'Wave 2 (wiring)', '**2**', 'W2' and '2' are all wave '2'."""
+    t = re.sub(r"\([^)]*\)", " ", text.replace("*", "").replace("`", "")).strip().lower()
+    t = re.sub(r"^(wave\s*|w(?=\d))", "", t).strip()
+    return t.split()[0].rstrip(".:,;") if t else ""
+
+
+def md_cell(text):
+    return " ".join(text.replace("|", "\\|").replace("`", "'").split())
+
+
+def short(files, n=5):
+    return ", ".join(files[:n]) + (" and %d more" % (len(files) - n) if len(files) > n else "")
+
+
+def plan_waves(path):
+    """{wave: [barrier commands in backticks]} from the plan's waves table, or None when it has none.
+
+    The waves table's first column is Wave and one column is Barrier; the barrier log, which has a Tree
+    column, is not it."""
+    waves = None
+    for head, rows in md_tables(path, raw=True):
+        head = [h.strip(" *`") for h in head]
+        b = column(head, "barrier")
+        if column(head, "wave") != 0 or b is None or column(head, "tree") is not None:
+            continue
+        waves = waves or {}
+        for _, row in rows:
+            row = row + [""] * (len(head) - len(row))
+            waves[norm_wave(row[0])] = [norm_cmd(c) for c in BACKTICKED.findall(row[b])]
+    return waves
+
+
+def log_rows(path):
+    """Rows of the barrier log that `barrier` writes, oldest first."""
+    out = []
+    for head, rows in md_tables(path):
+        c, e, t, r = column(head, "command"), column(head, "exit"), column(head, "tree"), column(head, "reviewed")
+        if column(head, "wave") != 0 or None in (c, e, t):
+            continue
+        for _, row in rows:
+            row = row + [""] * (len(head) - len(row))
+            out.append({"wave": norm_wave(row[0]), "command": norm_cmd(row[c]), "exit": row[e].strip(),
+                        "tree": row[t].strip(), "reviewed": row[r].strip() if r is not None else ""})
+    return out
+
+
+def plan_exclude(top, path):
+    """A pathspec that leaves out the plan's own folder: barrier rows and Status edits land there."""
+    full = os.path.realpath(path)
+    rel = os.path.relpath(os.path.dirname(full), top)
+    if rel.startswith(".."):
+        return None
+    return ":(top,exclude)%s" % (os.path.relpath(full, top) if rel == "." else rel)
+
+
+def worktree_tree(top):
+    """Tree hash of the working tree as `git add -A` would stage it, leaving the real index alone."""
+    idx = git_try(top, "rev-parse", "--git-path", "index")
+    if idx is None:
+        return ""
+    idx = idx.strip() if os.path.isabs(idx.strip()) else os.path.join(top, idx.strip())
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_idx = os.path.join(tmp, "index")
+        if os.path.exists(idx):
+            shutil.copyfile(idx, tmp_idx)
+        env = dict(os.environ, GIT_INDEX_FILE=tmp_idx)
+        out = ""
+        for args in (["add", "-A"], ["write-tree"]):
+            proc = subprocess.run(["git", "-C", top] + args, env=env, capture_output=True, text=True)
+            if proc.returncode:
+                return ""
+            out = proc.stdout.strip()
+        return out
+
+
+def tree_diff(top, old, new, exclude):
+    """[(status, file)] between two trees, the whole repo but the plan's folder; None if a tree is unknown.
+    Status D means the file was in `old` and isn't in `new`."""
+    if not old or not new or old == "?":
+        return None
+    out = git_try(top, "diff", "--name-status", "--no-renames", old, new, "--", ":(top)",
+                  *([exclude] if exclude else []))
+    if out is None:
+        return None
+    return [(l.split("\t", 1)[0][:1], l.split("\t", 1)[-1]) for l in out.splitlines() if l]
+
+
+def plan_base(path):
+    for head, rows in md_tables(path):
+        if head[:2] == ["field", "value"]:
+            for _, row in rows:
+                if len(row) > 1 and row[0].lower() == "base sha":
+                    m = re.search(r"\b[0-9a-f]{7,40}\b", row[1])
+                    return m.group(0) if m else ""
+    return ""
+
+
+def wave_commits(top, base):
+    """{wave: [(commit, tree), ...] newest first}: commits after base whose subject starts 'wave <id>'."""
+    out = defaultdict(list)
+    for line in (git_try(top, "log", "--format=%H %T %s", base + "..HEAD") or "").splitlines():
+        sha, tree, subject = (line.split(" ", 2) + ["", ""])[:3]
+        m = WAVE_SUBJECT.match(subject)
+        if m:
+            out[norm_wave(m.group(1))].append((sha, tree))
+    return out
+
+
+def added_in(top, commit, exclude):
+    out = git_try(top, "show", "--numstat", "--format=", commit, "--", ":(top)", *([exclude] if exclude else [])) or ""
+    return sum(int(n.split("\t")[0]) for n in out.splitlines() if n.split("\t")[0].isdigit())
+
+
+def latest_runs(rows, wave, cmd):
+    return [r for r in rows if r["wave"] == wave and cmd_key(r["command"]) == cmd_key(cmd)]
+
+
+def barrier_checks(repo, path):
+    """(number of waves checked, [open rows]) for a plan with a waves table or a barrier log; None if neither."""
+    waves, logs = plan_waves(path), log_rows(path)
+    if waves is None and not logs:
+        return None
+    top = repo_top(repo)
+    if top is None:
+        return 1, ["%s isn't inside a git repository, so no barrier or wave commit can be checked (pass --repo)" % repo]
+    problems, base = [], plan_base(path)
+    usable = bool(base) and git_try(top, "rev-parse", "--verify", "--quiet", base + "^{commit}") is not None
+    commits = wave_commits(top, base) if usable else {}
+    if logs and not usable:
+        problems.append("the plan's Base SHA is %s, so no wave commit can be checked: set it to the commit "
+                        "the branch started from" % ("'%s', which this repo doesn't have" % base if base else "missing"))
+    if waves is None:  # no waves table: hold each logged wave to the commands it logged
+        waves = {}
+        for r in logs:
+            cmds = waves.setdefault(r["wave"], [])
+            if cmd_key(r["command"]) not in map(cmd_key, cmds):
+                cmds.append(r["command"])
+    else:
+        stray = sorted({r["wave"] for r in logs} | set(commits), key=str)
+        stray = [w for w in stray if w not in waves]
+        if stray:
+            problems.append("wave %s is logged or committed but isn't in the waves table (its waves: %s)"
+                            % (", ".join(stray), ", ".join(waves) or "none"))
+    exclude, checked = plan_exclude(top, path), 0
+    for wave, planned in waves.items():
+        rows, mine = [r for r in logs if r["wave"] == wave], commits.get(wave, [])
+        if not rows and not mine:
+            continue  # not started
+        checked += 1
+        why = []
+        if not planned:
+            why.append("the waves table names no barrier command in backticks, so nothing can check it")
+        for cmd in planned:
+            runs = latest_runs(rows, wave, cmd)
+            if not runs:
+                why.append("`%s` never ran" % cmd)
+            elif runs[-1]["exit"] != "0":
+                why.append("`%s` failed on its last run (exit %s)" % (cmd, runs[-1]["exit"]))
+            elif mine:
+                diff = tree_diff(top, runs[-1]["tree"], mine[0][1], exclude)
+                if diff is None:
+                    why.append("can't compare the tree `%s` ran on with the commit" % cmd)
+                else:
+                    changed, left = [f for st, f in diff if st != "D"], [f for st, f in diff if st == "D"]
+                    if changed:
+                        why.append("committed with changes `%s` didn't run on: %s" % (cmd, short(changed)))
+                    if left:
+                        why.append("`%s` ran with files the commit leaves out: %s" % (cmd, short(left)))
+        added = sum(added_in(top, sha, exclude) for sha, _ in mine)
+        if added > REVIEW_LINES and not any(r["reviewed"].lower() not in BLANK and not r["reviewed"].lower().startswith("none")
+                                            for r in rows):
+            why.append("%d lines added and no review recorded" % added)
+        if why:
+            problems.append("wave %s: %s" % (wave, "; ".join(why)))
+    return checked, problems
+
+
+def append_log_row(path, row):
+    with open(path, errors="replace") as fh:
+        lines = fh.read().splitlines()
+    at, fenced = None, False
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        if not fenced and LOG_HEAD.match(line.strip()):
+            j = i + 2
+            while j < len(lines) and lines[j].lstrip().startswith("|"):
+                j += 1
+            at = j
+    if at is None:
+        lines += ["", "## Barrier log", "",
+                  "Written by `quality_gates.py barrier`, one row per run. Don't edit the rows by hand.", "",
+                  "| Wave | Command | Exit | Result | Tree | Reviewed by | At |",
+                  "| --- | --- | --- | --- | --- | --- | --- |"]
+        at = len(lines)
+    lines.insert(at, row)
+    with open(path, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+def cmd_barrier(a):
+    argv = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if not argv:
+        sys.stderr.write("barrier: give the command after --, e.g. barrier --plan P --wave 3 -- bun run check\n")
+        return 2
+    if not os.path.isfile(a.plan):
+        sys.stderr.write("barrier: no plan at %s\n" % a.plan)
+        return 2
+    top = repo_top(a.repo)
+    if top is None:
+        sys.stderr.write("barrier: %s isn't inside a git repository\n" % a.repo)
+        return 2
+    waves, wave = plan_waves(a.plan), norm_wave(a.wave)
+    if waves is None:
+        sys.stderr.write("barrier: %s has no waves table (first column Wave, a Barrier command column), "
+                         "so there's nothing to check a run against\n" % a.plan)
+        return 2
+    if wave not in waves:
+        sys.stderr.write("barrier: wave %s isn't in the plan's waves table; its waves are %s\n"
+                         % (a.wave, ", ".join(waves) or "none"))
+        return 2
+    planned = waves[wave]
+    if not planned:
+        sys.stderr.write("barrier: the waves table names no barrier command in backticks for wave %s. "
+                         "Write the exact commands there first\n" % wave)
+        return 2
+    shell = len(argv) == 3 and os.path.basename(argv[0]) in SHELLS and argv[1] in ("-c", "-lc")
+    shown = norm_cmd(argv[2] if shell else shlex.join(argv))
+    run, env = list(argv), dict(os.environ)
+    while not shell and len(run) > 1 and ENV_ASSIGN.match(run[0]):
+        k, _, v = run.pop(0).partition("=")
+        env[k] = v
+    exclude = plan_exclude(top, a.plan)
+    tree = worktree_tree(top)
+    print("barrier: wave %s, running %s on tree %s" % (wave, shown, tree[:12] or "?"))
+    sys.stdout.flush()
+    last = ""
+    try:
+        proc = subprocess.Popen(run, cwd=a.repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, errors="replace")
+    except OSError as e:
+        print("barrier: can't start %s: %s" % (run[0], e.strerror))
+        code = 127
+    else:
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            if line.strip():
+                last = line.strip()
+        code = proc.wait()
+    after = worktree_tree(top)
+    append_log_row(a.plan, "| %s | `%s` | %d | %s | %s | %s | %s |" % (
+        wave, md_cell(shown), code, md_cell(last)[:120] or "–", tree[:12] or "?",
+        md_cell(a.reviewed_by), time.strftime("%Y-%m-%d %H:%M")))
+    if cmd_key(shown) not in map(cmd_key, planned):
+        print("barrier: `%s` isn't one of wave %s's planned barrier commands (%s). A smaller run doesn't meet it. "
+              "For a command with quotes, pipes or &&, pass it whole: -- sh -c '<the command>'"
+              % (shown, wave, ", ".join("`%s`" % c for c in planned)))
+    missing, moved = [], tree_diff(top, tree, after, exclude)
+    if moved:
+        missing.append("the command changed files (%s): commit or revert them, then run it again"
+                       % short([f for _, f in moved]))
+    rows = log_rows(a.plan)
+    for cmd in planned:
+        runs = latest_runs(rows, wave, cmd)
+        if not runs:
+            missing.append("`%s` hasn't run" % cmd)
+        elif runs[-1]["exit"] != "0":
+            missing.append("`%s` failed on its last run" % cmd)
+        elif tree_diff(top, runs[-1]["tree"], after, exclude) != []:
+            missing.append("`%s` passed, but on a tree that has changed since" % cmd)
+    if missing:
+        print("BARRIER NOT MET for wave %s: %s" % (wave, "; ".join(missing)))
+        return 1
+    print("barrier met for wave %s: every planned command passed on this tree" % wave)
+    return 0
+
+
+# ---------------------------------------------------------------- briefs
+
+def rule_sections(path):
+    """{tag: [section titles]} from build-rules headings like '## Caches, time and ordering (`data`, `concurrency`)'."""
+    out = defaultdict(list)
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            m = re.match(r"^##\s+(.+?)\s+\(((?:`[\w-]+`(?:,\s*)?)+)\)\s*$", line.strip())
+            if m:
+                for tag in re.findall(r"`([\w-]+)`", m.group(2)):
+                    out[tag].append(m.group(1))
+    return out
+
+
+def task_row(path, task):
+    """(owned files cell, risk cell) for a task in one of the plan's task tables, or None. A table with no Risk
+    column (the test tasks) gives None for risk, which counts as the `tests` tag."""
+    for head, rows in md_tables(path, raw=True):
+        head = [h.strip(" *`") for h in head]
+        risk, owned = column(head, "risk"), column(head, "owned")
+        if not head or head[0] != "id" or owned is None:
+            continue
+        for _, row in rows:
+            row = row + [""] * (len(head) - len(row))
+            if row[0].strip(" *`").lower() == task.strip().lower():
+                return row[owned], (row[risk] if risk is not None else None)
+    return None
+
+
+def section_lines(path, number):
+    """Content lines of the plan's '## <number>.' section, without headings or table rules."""
+    out, on, fenced = [], False, False
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            s = line.strip()
+            if s.startswith(("```", "~~~")):
+                fenced = not fenced
+            if s.startswith("## ") and not fenced:
+                on = re.match(r"^##\s+%s[.\s]" % number, s) is not None
+                continue
+            if on and s and not s.startswith("#") and not re.match(r"^\|?[\s:|-]+\|?$", s):
+                out.append(s)
+    return out
+
+
+def squash(text):
+    return " ".join(text.replace("|", " ").split())
+
+
+def cmd_brief(a):
+    try:
+        with open(a.brief, errors="replace") as fh:
+            text = fh.read()
+    except OSError as e:
+        sys.stderr.write("brief: can't read %s: %s\n" % (a.brief, e.strerror))
+        return 2
+    if not os.path.isfile(a.plan):
+        sys.stderr.write("brief: no plan at %s\n" % a.plan)
+        return 2
+    found = task_row(a.plan, a.task)
+    if found is None:
+        sys.stderr.write("brief: %s isn't in %s's task tables (a table whose first column is ID, "
+                         "with an Owned files column)\n" % (a.task, a.plan))
+        return 2
+    owned_cell, risk_cell = found
+    problems = []
+    paths = re.findall(r"(~?/[^\s`'\"()]*?references/build-rules\.md)", text)
+    rules = next((p for p in paths if not p.startswith("~") and os.path.isfile(p)), None)
+    if not paths:
+        problems.append("no absolute path to references/build-rules.md: the agent can't read rules it can't find")
+    elif not rules:
+        problems.append("the build-rules path %s: %s" % ("starts with ~; write it out in full" if paths[0].startswith("~")
+                                                        else "doesn't exist", paths[0]))
+    words = re.findall(r"[a-z][a-z-]*", risk_cell.lower()) if risk_cell is not None else ["tests"]
+    sections, tags = ["Always"], []
+    if rules:
+        by_tag = rule_sections(rules)
+        tags = [w for w in words if w in by_tag]
+        if words and not tags and "none" not in words:
+            problems.append("the Risk cell '%s' names no build-rules tag (%s)" % (risk_cell, ", ".join(sorted(by_tag))))
+        for t in tags:
+            sections += [s for s in by_tag[t] if s not in sections]
+    missing = [s for s in sections if s.lower() not in text.lower()]
+    if missing:
+        problems.append("build-rules sections for its risk tags (%s) not named: %s"
+                        % (", ".join(tags) or "none", "; ".join(missing)))
+    owned = BACKTICKED.findall(owned_cell) or [p.strip() for p in owned_cell.split(",") if p.strip()]
+    gone = [p for p in owned if p not in text]
+    if gone:
+        problems.append("owned files not listed: %s" % ", ".join(gone))
+    s7, flat = section_lines(a.plan, 7), squash(text)
+    absent = [l for l in s7 if squash(l) not in flat]
+    if absent:
+        problems.append("%d of the %d lines of the plan's section 7 aren't in the brief; the first: %s"
+                        % (len(absent), len(s7), absent[0][:100]))
+    if "quality_gates.py" not in text:
+        problems.append("no self-check: the brief never names quality_gates.py")
+    if problems:
+        print("[brief %s] %s" % (a.task, a.brief))
+        for p in problems:
+            print("  " + p)
+        return 1
+    print("ok: the brief for %s names %s, its %d owned files, all %d lines of section 7 and the self-check"
+          % (a.task, ", ".join(sections), len(owned), len(s7)))
+    return 0
 
 
 # ---------------------------------------------------------------- cli
@@ -780,8 +1239,30 @@ def main(argv=None):
 
     g = sub.add_parser("ledger", help="ledger rows that aren't closed, and mechanisms fixed more than once")
     g.add_argument("files", nargs="+", help="markdown files holding finding, decision or case ledgers")
-    g.add_argument("--repo", default=".", help="repository path the cited file:line anchors are checked in (default: .)")
+    g.add_argument("--repo", default=".", help="repository path the cited file:line anchors and wave commits are "
+                                               "checked in (default: .)")
+    g.add_argument("--only", choices=["barrier", "finding", "decision", "case"],
+                   help="check one kind of row, e.g. --only barrier between waves, while later waves' rows are "
+                        "still open")
     g.set_defaults(func=cmd_ledger)
+
+    b = sub.add_parser("barrier", help="run a wave's barrier command and record it in the plan's barrier log")
+    b.add_argument("--plan", required=True, help="the plan file; its waves table names each wave's barrier commands")
+    b.add_argument("--wave", required=True, help="the wave id, as the waves table writes it")
+    b.add_argument("--reviewed-by", default="", help="who reviewed this wave and where the findings are, "
+                                                     "or 'none: <why>'")
+    b.add_argument("--repo", default=".", help="folder to run the command in, inside the repository (default: .)")
+    b.add_argument("command", nargs=argparse.REMAINDER,
+                   help="-- then the command, e.g. -- bun run check; one with quotes, pipes or && as "
+                        "-- sh -c '<the command as the plan writes it>'")
+    b.set_defaults(func=cmd_barrier)
+
+    r = sub.add_parser("brief", help="check an agent's brief carries the build rules, owned files, section 7 "
+                                     "and the self-check")
+    r.add_argument("--plan", required=True, help="the plan file")
+    r.add_argument("--task", required=True, help="the task id, as the plan's task table writes it")
+    r.add_argument("brief", help="the brief, saved as a file before it is sent")
+    r.set_defaults(func=cmd_brief)
 
     a = p.parse_args(argv)
     return a.func(a)
