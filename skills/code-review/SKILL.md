@@ -90,9 +90,9 @@ python3 scripts/quality_gates.py hygiene --repo <repo> --base <base-sha> --head 
 
 Every hit is a **lead, not a finding**. Confirm it against the code, then report it in your own words with a scenario, or drop it. Hand the output to every pass below. If Python isn't available, run the same searches by hand.
 
-**Small change.** One pass, yourself, through every dimension in §5, including the interaction walk below when the change adds a new entity or axis. Open the reference file of each dimension the diff touches. §5 only has the lead-ins.
+**Small change.** One pass, yourself, through every dimension in §5, including the interaction walk below when the change has a meeting point. Open the reference file of each dimension the diff touches. §5 only has the lead-ins.
 
-**Large change.** Roughly more than 1,500 changed lines, several subsystems, a trust-sensitive surface, or infrastructure. Run parallel agents, spawned in one message, each reading the same pinned worktree. On Claude Code, use `general-purpose` agents briefed to be strictly read-only. A search-only agent type is built to locate code, not to audit it, so it misses what this needs. There are three kinds of pass. Every large review needs the first two, and the third whenever the change adds a new entity or axis:
+**Large change.** Roughly more than 1,500 changed lines, several subsystems, a trust-sensitive surface, or infrastructure. Run parallel agents, spawned in one message, each reading the same pinned worktree. On Claude Code, use `general-purpose` agents briefed to be strictly read-only. A search-only agent type is built to locate code, not to audit it, so it misses what this needs. There are three kinds of pass. Every large review needs the first two, and the third whenever the change has a meeting point (defined below):
 
 **Dimension passes** cut across the whole diff, one concern each:
 
@@ -123,12 +123,15 @@ Each correctness pass also reads **every changed hunk** in its area and asks §5
 
 **If you'll run fewer passes than that, say what went unread.** Name the areas that got a light read in the header. "0 must-fix" and the verdict don't cover them, so don't approve the whole change: ask for it in slices, or for another review of those areas.
 
-**Interaction passes** go one new entity or one new axis at a time. A new entity is a new kind of thing that lives among existing ones: a new task kind, a child record, a new job type. A new axis is a new input that now changes a default: a sign-in class, a tier, a region. Each pass lists the existing mechanisms the new thing meets, read from the repo's lifecycle docs and state machine, not from the diff, and walks each pairing end to end:
+**Interaction passes** go one meeting point at a time. A meeting point is one of the five kinds below: a place where new code meets code that was already there and has to share something with it. Each pass lists the existing side from the repo (a grep, the lifecycle docs, the state machine), not from the diff, and puts the grep's command and count at the top of its output. Then it walks each pairing end to end:
 
-- for an entity: Stop, Retry, Restart, archive and unarchive, delete, boot reconcile, and every retry, hold and pause path the codebase already has;
-- for an axis: every stored copy of the value the axis governs, such as the record, profiles, templates, a form's remembered choice, duplicates, imports and moves between kinds, in both directions.
+- **A new entity**, a new kind of thing that lives among existing ones (a task kind, a child record, a job type), meets Stop, Retry, Restart, archive and unarchive, delete, boot reconcile, and every retry, hold and pause path the codebase already has.
+- **A new axis**, an input that now changes a default (a sign-in class, a tier, a region), meets every stored copy of the value it governs: the record, profiles, templates, a form's remembered choice, duplicates, imports and moves between kinds, in both directions.
+- **A new handler of a shared input** (a key or shortcut, a document- or window-level listener, focus, paste) meets every existing handler of that input, with the new one inside, above and beside each. Who gets the input, and what does the user see?
+- **A late result**, one that lands after an await in something the user can change while it's pending (a field, a form, a draft), meets every path that submits, clears, closes, hides, disables or reuses that destination, and the user typing on. Where does the result go in each case?
+- **A new holder of a limited resource** (connections, a device, a lock, a port, a worker) meets every other holder and the budget the repo's rules set.
 
-If the plan has a lifecycle matrix or an axis table, start from it, and check it's complete. Interaction bugs need two subsystems in view at once, so a dimension pass and a per-subsystem correctness pass each see half of one and pass it. They're also where the old code the diff didn't touch breaks.
+Run these from round 1. If the plan has a lifecycle matrix, axis table, owner table or destination table, start from it and check it's complete against the grep. Interaction bugs need two subsystems in view at once, so a dimension pass and a per-subsystem correctness pass each see half of one and pass it. They're also where the old code the diff didn't touch breaks.
 
 Each brief carries:
 
@@ -136,7 +139,7 @@ Each brief carries:
 - the intent and the claims list;
 - the repo standards you found, with paths;
 - the gate output;
-- the reference for a dimension pass (by absolute path, which the agent reads itself), the subsystem's directories and the flows to walk for a correctness pass, or the new entity or axis and the existing mechanisms it meets (with their files) for an interaction pass;
+- the reference for a dimension pass (by absolute path, which the agent reads itself), the subsystem's directories and the flows to walk for a correctness pass, or the meeting point and the grep that finds the existing side for an interaction pass;
 - the output format: findings with file:line, mechanism, scenario and fix, plus a list of what it couldn't verify;
 - the boundary: read-only, and its own dimension or subsystem only.
 
@@ -148,9 +151,13 @@ When they return, you merge:
 
 Without a sub-agent tool, or when the run forbids spawning, run the passes yourself in sequence, and open each pass's reference as you start it. No brief will hand it to you.
 
+**A review that stopped early isn't finished.** A pass can crash, time out, or stop when the machine sleeps. Resume it before you write the verdict. If you can't, mark the header *partial* and name the areas nobody read. A partial review doesn't go to a fixer as a full round, because the fixer reads "0 must-fix" in an unread area as clean.
+
 ## 4. Re-review: a fix round against an earlier review
 
 When an earlier review exists, the re-review has two jobs, in this order. The earlier review can be PR comments, a pasted review, a `docs/reviews/` file, or a fix plan with a finding ledger.
+
+A re-review of the whole change still meets §3's pass count, or states the narrower scope it covers. Cut the code along different lines from the last round: by flow if it went by file, or the other way round. The same cut finds the same things again and misses the same seams again.
 
 **1. Score every earlier finding at the new head**: *fixed*, *partial*, *not fixed*, or *regressed*.
 
@@ -163,6 +170,7 @@ When an earlier review exists, the re-review has two jobs, in this order. The ea
 
 - **A fix that changed what a state means.** The fix changed when a field is written, what a state means, or who may read it. Grep every reader of that field and its accessors, and check each still holds. Fixes that change shared state are where the next round's findings come from: a payload trimmed of archived items that unarchive still needed, a refusal tightened until it blocks a valid retry, a settle moved earlier that now races the retry it used to follow.
 - **The same mechanism again.** Before writing a must-fix, check whether an earlier round already fixed one in the same mechanism (the same sync, the same gate, the same clock). If the branch keeps a finding ledger, `python3 scripts/quality_gates.py ledger <file>` lists them. A second must-fix there means the design has more states than anyone can hold, and one more patch adds another. Say so at the top of the report. Give the options: a simpler design with fewer states, or a control a person uses instead of the automatic rule. Name the decision the owner has to make.
+- **The same family again, at should-fix or worse.** A second should-fix or worse finding in one mechanism or rule changes what you ask for. Don't ask for one more case. Ask for the rule stated in one sentence, every site or cell from a grep or the input's axes, and a test generated from that list. Score the family as a whole next round, not the instance. `ledger` lists these as repeat families.
 - **A helper promoted to a gate.** The fix added a refusal or an abort that rests on an existing parser, matcher or lookup. Read that helper and the steps that feed it, and list the inputs they get wrong. Then take inputs that worked before the fix (content that contains a marker the parser looks for, the smallest and largest sizes, a state the helper can't read) through both versions. One that used to work and is now refused by mistake is a new finding, even when the original is *fixed*, and even when an earlier review prescribed the check.
 - **A test deleted or rewritten along with its rule.** For each test the fix round removed or rewrote, find the test that now pins the rule it pinned. If there isn't one, check the rule still holds at the head. A fix that removes the test is the fix most likely to break the rule unnoticed.
 - **One exit fixed of many.** If the finding's exit table has a row the fix didn't change, the finding is *partial*.
@@ -192,7 +200,7 @@ Before the checklists, walk each user flow the change touches from start to fini
 - **Gates.** Does every gate that closes have a path that reopens it?
 - **Inputs.** Are options and arguments honored, or accepted and ignored?
 - **Every exit of an action with many.** Stop, cancel and settle often leave through many paths: running, paused, held by a background process, waiting on an armed retry, mid-retry, a failed spawn, a boot-time swap. When you find a defect on one exit, list every exit in a table in the finding: path, file:line, what it records today, what it should record. The fix round fixes the table, not the row. Report one exit at a time and each round finds the next one.
-- **New entities and axes.** Walk the interaction pairings from §3's interaction passes, even on a small change.
+- **Meeting points.** Walk the interaction pairings from §3's interaction passes, even on a small change: new entities and axes, new handlers of a shared input, late results, new holders of a limited resource.
 
 These are the feature's own bugs. No cross-cutting checklist owns them, and they are what the author most needs to hear.
 
@@ -202,6 +210,8 @@ Flow-level reading catches wrong intent. These questions catch code that looks r
 
 - **Every `await`, callback or timer.** What did the code read before it, and does it act on that after it? Tasks get deleted, retries get cleared, sessions get replaced, and the user clicks again, all while the await is pending. Re-read live state after the await, and re-check ownership or currency before **each** side effect, not just the last one. An `await` newly added to a function that used to be synchronous deserves the closest look. The old check-then-act was atomic, and callers still assume it is.
 - **Every async result written to shared state** (a cache, a store, component state). Can an older call finish after a newer one and overwrite it? Look for a per-key generation, a request id or an abort.
+- **Every async result written where the user can change things while it's pending** (a field, a form, a draft). What if, meanwhile, it was submitted, cleared, closed, hidden or reused for another record, or the user kept typing? Each of those needs a place for the result that doesn't lose it or the user's work.
+- **Every listener added at document, window or app level, and every shortcut.** Grep the other handlers of the same input. Which ones does the new one now pre-empt, and which ones pre-empt it? A marker or flag that claims the input has to say which scope it speaks for. For a shortcut that can be held, walk its end too: keys auto-repeat while held, and the modifier often comes up before the key. If repeats are swallowed only while the modifier is down, the next repeat is a plain key, and a held Cmd+K types "k" into the field.
 - **Every queue, mutex or single-flight.** Is it scoped to the resource (module-level, keyed by row or preference) or to one caller (a class instance, a hook's `useRef`)? A per-caller queue doesn't order two mounts or two clients writing the same thing.
 - **Every acquire** (a token, lock, lease, listener, timer, slot). Is it released on every exit path, including early returns and throws? Is it held exactly as long as its user runs? Releasing it when a phase ends while a poller still runs is the subtle version.
 - **Every catch, rollback or revert.** Does it restore the last *confirmed* state, or just invert the attempt? After two quick changes where only the second fails, inverting shows a value that was never stored.
@@ -401,6 +411,8 @@ Severity follows **consequence**, not how dramatic the code looks.
 - **Re-check a long must-fix list.** If the list runs past about 15, reconsider each item. A long list hides the few that matter, and authors stop trusting the tiers.
 - **When the tier depends on a fact you don't have**, such as the instance count or whether a flag ships on, rate it for the likely answer, say so, and ask the question.
 
+**A question the code can answer isn't a question.** If reading the repo, or a dependency's source at its pinned version, would settle it (what a library flag does, a default's value, whether a path is reachable), read it, then write the finding or drop the question. A real defect parked as a question rarely gets fixed.
+
 Put questions only the author can answer in their own numbered **Questions** list, separate from findings. Prioritize the questions that would change a finding.
 
 ## 7. Finding format
@@ -412,6 +424,7 @@ Give each finding an ID by severity: `B1`, `M1`, `S1`, `N1`. IDs let a fix round
 **A fix you prescribe is a design, and it gets built as written.** The finding is the rule that has to hold ("never print an order on the wrong stock") and the scenario that breaks it. A mechanism is optional, and it's marked *untested* unless you ran it. Before you suggest one, answer these, and if you can't, give only the rule:
 
 - Who else reads the state it changes?
+- Which inputs that work today go through the code it changes, and what does each do afterwards?
 - If it puts some items, users or jobs first, who now waits?
 - Where does the text or data it moves end up, and who can see it there?
 - What does it do with the smallest input, the largest, and one that fails every time?
@@ -501,9 +514,9 @@ Review progress:
 - [ ] Gates run (wiring, hygiene); every lead confirmed or dropped
 - [ ] Earlier review scored (re-reviews only)
 - [ ] Correctness passes ≥ changed logic lines ÷ 1,500, counted before briefing (… lines → … passes)
-- [ ] Interaction pass per new entity or axis (entities: …; axes: …), or none added
+- [ ] Interaction pass per meeting point, each started from a grep with its count (entities: …; axes: …; shared inputs: …; late results: …; limited resources: …), or none
 - [ ] All changed files reviewed (dimension passes: …; correctness passes: …)
-- [ ] Every changed hunk asked the *Line by line* questions (awaits, out-of-order writes, queue scope, releases, rollbacks, windows, keys, branches, input transforms, failed lookups, inputs to things the code doesn't own, work that runs again and again, rule order, local copies of shared state)
+- [ ] Every changed hunk asked the *Line by line* questions (awaits, out-of-order writes, results landing where the user changed things, new listeners on shared inputs, queue scope, releases, rollbacks, windows, keys, branches, input transforms, failed lookups, inputs to things the code doesn't own, work that runs again and again, rule order, local copies of shared state)
 - [ ] Wiring checked (new exports → production callers; objective outputs → production path)
 - [ ] Claims audited against the code at head
 - [ ] Security & trust boundaries swept
@@ -515,8 +528,11 @@ Review progress:
 - [ ] Every finding above nit has its *Siblings checked* line; every many-exit finding has its exit table
 - [ ] Every blocker / must-fix re-verified by hand; every race or ordering must-fix traced past each guard before it
 - [ ] Every sync, queue, budget or clock in the diff run forward, or listed as not simulated
-- [ ] Every prescribed mechanism: the five questions answered and marked run or untested, or only the rule given
+- [ ] Every prescribed mechanism: the questions answered and marked run or untested, or only the rule given
+- [ ] Recurring mechanisms and families named (`ledger` on the finding ledger, when the branch keeps one)
+- [ ] Every pass finished, or the header says *partial* and names what went unread
 - [ ] Severities calibrated: no finding with a user-visible scenario rated nit
+- [ ] Every question is one only the author can answer: any the code or a pinned dependency could settle was read and became a finding or was dropped
 - [ ] Report written
 ```
 
@@ -528,7 +544,7 @@ Review progress:
 Reviewed at head `<sha>` against `<base>` at `<sha>`. <How: one pass, or N
 read-only passes (names); for a large change, the changed logic lines and the
 correctness pass count they called for and how many ran, with the areas that got a
-light read>. <What was re-verified by hand>. <What was not run:
+light read; *partial* if a pass didn't finish, with what went unread>. <What was re-verified by hand>. <What was not run:
 CI, migrations, plan/apply, the e2e suite>.
 
 **Does:**

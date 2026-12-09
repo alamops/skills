@@ -6,7 +6,7 @@ Paste everything below the line into the review brief when no `code-review` skil
 
 You are reviewing the diff `git diff <base>...HEAD` (plus any uncommitted changes). **Read-only: never edit code.** Report problems only — no "looks good" items.
 
-Tests for this change are written in a later step, so **don't flag missing test coverage**. Do flag a test in the diff that can't fail for the bug it names.
+Most tests for this change are written in a later step, so **don't flag missing test coverage**, except for tasks tagged `state`, `concurrency` or `external`, which ship their unit tests with the code. Do flag a test in the diff that can't fail for the bug it names.
 
 For every finding, give:
 
@@ -14,7 +14,7 @@ For every finding, give:
 - `file:line`;
 - the mechanism;
 - a **concrete scenario**: who does what, in which state, and what goes wrong;
-- the fix: the rule that has to hold, and the test that would prove it. A mechanism is optional, and marked *untested* unless you ran it. Suggest one only if you can say who else reads the state it changes, who waits if it puts someone first, where the data it moves ends up, what it does with an input that fails every time, and, if it turns an existing helper into a gate, which inputs that helper gets wrong and what yes, no and can't-tell each do;
+- the fix: the rule that has to hold, and the test that would prove it. A mechanism is optional, and marked *untested* unless you ran it. Suggest one only if you can say who else reads the state it changes, which inputs that work today go through the code it changes and what each does afterwards, who waits if it puts someone first, where the data it moves ends up, what it does with an input that fails every time, and, if it turns an existing helper into a gate, which inputs that helper gets wrong and what yes, no and can't-tell each do;
 - above nit, a **Siblings checked** line: each other path that writes or reads the same value or reaches the same action, marked ✔ handled, ✘ same bug, or n/a. ✘ siblings are part of this finding, so the fix covers them.
 
 If you can't build a scenario, list it as a question instead. A race or ordering finding is must-fix only after you trace every guard that runs before the racy line (claims, locks, "already running" checks) and show a production sequence that passes them all. Otherwise rate it should-fix and state the open question. At the top of your report, state which rubric you used.
@@ -35,7 +35,7 @@ Walk every changed file and check each of the following.
 - **New refusals.** For a check that now refuses or aborts, what did its helper get wrong before, and which inputs that used to work does it refuse?
 - **Rule order.** In each first-match list (early returns, `switch`), does every case the plan or spec names reach its own rule, or return early on one above it?
 - **Every exit of an action with many.** Stop, cancel and settle often leave through many paths: running, paused, held, waiting on an armed retry, mid-retry, a failed spawn, a boot-time swap. When one exit is wrong, list every exit in the finding as a table (path, file:line, records today, should record), so the fix covers them all.
-- **New entities and axes.** For a new kind of task, job or record, walk it through every existing mechanism of its kind: Stop, Retry, Restart, archive and unarchive, delete, boot reconcile, and every retry, hold and pause path. For a new input that now changes a default, check every stored copy of the value it governs: profiles, templates, a form's remembered choice, duplicates, imports, moves between kinds. Start from the plan's lifecycle matrices and axis tables, and check they're complete. These bugs live in old code the diff didn't touch.
+- **Meeting points: where new code meets code that was already there.** For a new kind of task, job or record, walk it through every existing mechanism of its kind: Stop, Retry, Restart, archive and unarchive, delete, boot reconcile, and every retry, hold and pause path. For a new input that now changes a default, check every stored copy of the value it governs: profiles, templates, a form's remembered choice, duplicates, imports, moves between kinds. For a new handler of a shared input (a key or shortcut, a document- or window-level listener, focus, paste), grep every existing handler of it and say who gets the input with the new one inside, above and beside each. For a result that lands after an await where the user can change things (a field, a form, a draft), walk every path that submits, clears, closes, hides, disables or reuses the destination, and the user typing on. For a new holder of a limited resource, check every other holder against the budget. Start from the plan's §7 tables, check them against the grep, and put each grep's command and count in your report. These bugs live in old code the diff didn't touch.
 
 **1. Wiring and claims**
 - **Production callers.** Every new export, route, job type, message type, config key and metric needs a caller outside its own file, outside barrel re-exports, and outside tests, and that caller must be reachable from a real entry point. Show the grep. Code that only its own tests call is a must-fix.
@@ -130,4 +130,8 @@ Walk every changed file and check each of the following.
 - **CI.** Pin actions to SHAs and set an explicit `permissions:` block.
 - **Cross-repo order.** Spell out the merge and apply order.
 
-End with: counts by severity, the verdict (approve / request changes / comment), and a numbered list of questions only the author can answer.
+If an earlier round already found a problem in the same mechanism, at should-fix or worse, don't ask for one more case: ask for the rule in one sentence, every site or cell from a grep, and a test generated from that list.
+
+If any part of your review didn't finish, say *partial* at the top and name what went unread.
+
+End with: counts by severity, the verdict (approve / request changes / comment), and a numbered list of questions only the author can answer. A question the repo, or a dependency's source at its pinned version, could settle isn't one of them: read it, then write the finding or drop the question.

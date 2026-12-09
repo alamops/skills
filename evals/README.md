@@ -101,7 +101,8 @@ fine place to test *those*.
 
 - **`fixture/*.patch`** — a small service (base commit plus one feature commit) with planted defects: an exported-but-uncalled digest, unread config keys, a hard-coded config default, an unscoped `LIMIT 1` authorization lookup, a fail-open webhook secret, a `===` signature compare, a floating poll loop, an unguarded async interval, a silent test guard, a laptop path cited as the spec, and an env read outside config.
 - **`reports/`** — a red JUnit run (failure, skip, a 0 ms DB suite), a baseline with one more suite, and a clean run.
-- **`test_quality_gates.py`** — rebuilds the fixture repo in a temp dir with `git am`, runs `wiring`, `hygiene`, `suite` and `ledger` (on the tables in `ledgers/`), and checks each planted lead is reported and the known false positives (helpers used only inside their own file, a `catch` whose body starts on the next line) stay quiet.
+- **`plans/gift-cards.md`** — a small plan with a task table, a waves table naming each barrier command, and a section 7, for `barrier`, `brief` and the barrier half of `ledger`.
+- **`test_quality_gates.py`** — rebuilds the fixture repo in a temp dir with `git am`, runs `wiring`, `hygiene`, `suite` and `ledger` (on the tables in `ledgers/`), and checks each planted lead is reported and the known false positives (helpers used only inside their own file, a `catch` whose body starts on the next line) stay quiet. It then builds a second repo from `plans/gift-cards.md` and checks that `barrier` meets a wave only when every planned command passed on the current tree, that `ledger` flags a wave commit holding changes the barrier didn't run on and a 600-line wave with no reviewer, and that `brief` reports a brief missing its build rules, a risk tag's section, section 7 or the self-check.
 
 ```sh
 python3 evals/quality-gates/test_quality_gates.py
