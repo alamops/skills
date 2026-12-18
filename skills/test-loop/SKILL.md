@@ -126,7 +126,7 @@ If one of these is genuinely correct (the test covers a feature that was intenti
    - Does any text or data now reach a place it didn't before?
    - What happens if each step the fix added or relies on fails every time from now on?
 
-   Fix what the fix broke or left undone in this round, and have it check those changes once. A problem that was there before the round gets its own ledger row. Fix it now only if that adds no new state, setting or number to choose. Otherwise leave it open for the owner. If you can't spawn an agent, do it yourself as a separate pass over the diff on disk, and write "self" under *Read by*.
+   Fix what the fix broke or left undone in this round, and have it check those changes once. A problem that was there before the round gets its own ledger row. Fix it now only if that adds no new state, setting or number to choose. Otherwise leave it open for the owner. If you can't spawn an agent, do it yourself as a separate pass over the diff on disk, and write "self" under *Read by*. When a `code-review` re-review will read this round next (a review → fix → review loop), that re-review is the second reader: hand it these questions with the ledger, and don't spawn a separate reader first. Two agents reading the same delta for the same breaks costs a full agent run per round and finds the same things. Write the re-review's name under *Read by* when it reports.
 
 The ledger command passes before you hand back, or the rows it lists go first in the report. For each fix:
 
@@ -162,6 +162,8 @@ The ledger command passes before you hand back, or the rows it lists go first in
 ## 6. Re-run and loop
 
 After each fix round, re-run the **whole** suite, not just the tests that failed — fixes break neighbors. The run that counts comes after the round's last edit. If you fixed two more things after the full run, run it all again. A rerun of only the touched files is reported as exactly that, never as green. Loop: triage → fix → re-run.
+
+When the round fixes review findings and the pipeline sends it back to `code-review` and then to a test step (`write-tests` and `test-loop`, or `implement`'s Phases 6 and 7), the full suite after this round runs on code that the next round may change again. So end each such middle round with the typecheck, lint, every regression test and the tests that cover the files the round touched, and report it as exactly that targeted run. The full gate runs once, in the test step, after the loop's last fix, and the cap below still counts these rounds.
 
 **Cap it at three rounds**, then stop and check in with the user, reporting the remaining failures with evidence and what you tried. A loop that keeps going past the point of progress burns time and tends to drift toward exactly the shortcuts listed above.
 
