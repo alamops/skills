@@ -28,6 +28,8 @@ SHARED = {
     "skills/grill/assets/decision-form/example.questions.json": ["skills/implement/assets/decision-form/example.questions.json"],
     "skills/grill/assets/decision-form/types.d.ts": ["skills/implement/assets/decision-form/types.d.ts"],
     "skills/grill/references/decision-form.md": ["skills/implement/references/decision-form.md"],
+    # implement's Phase 4 runs execute-plan's waves; it ships a copy so it installs on its own.
+    "skills/execute-plan/SKILL.md": ["skills/implement/references/execute-plan.md"],
     "skills/implement/references/build-rules.md": [
         "skills/execute-plan/references/build-rules.md",
         "skills/test-loop/references/build-rules.md",

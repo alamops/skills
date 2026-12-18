@@ -193,9 +193,24 @@ def barrier_and_brief(failures):
         write("test-brief.md", test_brief.replace("Caches, time and ordering", "Caches, time and ordering; Tests you write"))
         if gate("brief", "--plan", plan, "--task", "T3", "test-brief.md").returncode != 0:
             failures.append("brief for a test task naming its sections should pass")
+        t3_row = "| Each refund case has its own named test | T3 | `src/cards.test.ts` | `cards.test.ts` \"refund\" |"
+        t1_row = "| A refund after a partial debit restores the balance | T1 | `src/cards.ts` refund() | `cards.test.ts` \"partial refund\" |"
+        write("t1-only.md", good.replace(t3_row + "\n", ""))
+        if t3_row in open(os.path.join(repo, "t1-only.md")).read():
+            failures.append("fixture: the T3 row of section 7 wasn't found to drop")
+        r = gate("brief", "--plan", plan, "--task", "T1", "t1-only.md")
+        if r.returncode != 0:
+            failures.append("brief without another task's section 7 row should pass:\n" + r.stdout + r.stderr)
+        write("no-own-row.md", good.replace(t1_row + "\n", ""))
+        r = gate("brief", "--plan", plan, "--task", "T1", "no-own-row.md")
+        if r.returncode != 1 or "A refund after a partial debit" not in r.stdout:
+            failures.append("brief missing its own task's section 7 row should fail:\n" + r.stdout)
+        write("no-shared-row.md", good.replace("| A debit twice with one key charges once | | `src/cards.ts` debit() | `cards.test.ts` \"same key\" |\n", ""))
+        if gate("brief", "--plan", plan, "--task", "T1", "no-shared-row.md").returncode != 1:
+            failures.append("brief missing a section 7 row with an empty Task cell should fail")
         if gate("brief", "--plan", "nowhere.md", "--task", "T1", "good-brief.md").returncode != 2:
             failures.append("brief with a missing plan should exit 2, not crash")
-    return 23
+    return 26
 
 
 EDGE_PLAN = """# Plan — edges

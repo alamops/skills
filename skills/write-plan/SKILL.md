@@ -123,7 +123,7 @@ A blank cell is a decision an agent will make alone, differently in each file. P
 
 Plans say what happens to the thing removed, and forget whoever depended on it. Deleting a price list can leave its customers with no price list, and "no price list" may be what the code treats as "pays nothing".
 
-**Every §7 table is a ledger.** End every §7 table with `Built at` and `Test` columns, both starting as "not built", as the owner, destination, run and leftovers tables above do. In a matrix (a lifecycle matrix, a drive table), the row's two cells cover every cell in that row. Whoever builds or verifies a row fills them in, and `quality_gates.py ledger` (bundled with `execute-plan` and `implement`) lists every row still empty. *Test* cells stay open until the tests are written, which can be a later wave or phase. A table that ends in prose gets read once, while writing the plan. A table with empty cells keeps asking until the code answers it.
+**Every §7 table is a ledger.** End every §7 table with `Built at` and `Test` columns, both starting as "not built", as the owner, destination, run and leftovers tables above do. In a matrix (a lifecycle matrix, a drive table), the row's two cells cover every cell in that row. Whoever builds or verifies a row fills them in, and `quality_gates.py ledger` (bundled with `execute-plan` and `implement`) lists every row still empty. *Test* cells stay open until the tests are written, which can be a later wave or phase. A table that ends in prose gets read once, while writing the plan. A table with empty cells keeps asking until the code answers it. Give every §7 table a `Task` column too, naming the task or tasks that build each row (`T3`, `T3, T5`), or left empty when every task must respect it. A coding agent's brief carries the invariants and every row with its task or an empty cell, and leaves out rows that belong only to other tasks, so a plan with big matrices doesn't hand each agent all of them. `quality_gates.py brief` checks exactly that set.
 
 **Prove an ordering rule with hostile sequences.** A rule that matches, deduplicates or orders events (which turn ends which run, what counts as read, which reply a row belongs to) gets a table in §7: the event just before and just after each boundary it depends on, the same log replayed after a restart at each step, and the oldest supported client that lacks the ids. Each row is a spike result or a marked assumption. A rule checked only against the sequence its author pictured is wrong on the first one they didn't.
 
@@ -185,7 +185,7 @@ Under `--no-e2e`, record e2e as *skipped by flag* and plan unit/integration only
 
 ## 5. Write the plan
 
-Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation or grill record; create the folder if missing; suffix `-YYYY-MM-DD` if an unrelated plan already has that name. Use this template (it matches the one `implement` writes, so either skill can execute it):
+Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation or grill record; create the folder if missing; suffix `-YYYY-MM-DD` if an unrelated plan already has that name. Use this template (it matches the one `implement` writes, so either skill can execute it), unless the change qualifies for the short plan described after it:
 
 ```markdown
 # Plan — <Feature Name>
@@ -227,8 +227,8 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
    big for one review)
    | Wave | Tasks | Barrier command — only exact commands, each in backticks | Checkpoint |
    The build appends a barrier log, written by `quality_gates.py barrier`.
-## 7. Invariants, runtime shape & risks   (every table's rows end in | Built at | Test |,
-   both starting as "not built")
+## 7. Invariants, runtime shape & risks   (every table has a Task column, empty for rows every
+   task must respect, and its rows end in | Built at | Test |, both starting as "not built")
    Invariants: <rule> — enforced at <one place> — every path routes through it.
    Axis tables: one per new input that changes a default — every stored copy, as rows.
    Lifecycle matrices: one per new child entity or many-exit action — existing
@@ -263,6 +263,18 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
 ## 10. Self-check   (filled in after the plan is written, before it's presented)
    | Fact, assumption, criterion, invariant or acceptance item | Walked through | Found → changed |
 ```
+
+### The short plan, for a small change
+
+A plan for a 200-line change written at the full template's length takes longer to write, check and brief than the change takes to build. Use the short form when all of this holds, and say so in the plan's header with the reason: under about 300 changed logic lines, one subsystem, at most two waves, and nothing that touches trust (auth, permissions, tenant scope, money, secrets), a data migration, or concurrency (background jobs, locks, retries, several instances).
+
+It keeps every part the gate scripts and later steps read, and drops the rest:
+
+- **Keep**: §1 with its success criteria and production paths; §2's anchors, in a few lines; §4's task table (owned files, acceptance as given/when/then, risk tags, wired by) and its decision ledger; §5's test tasks and case ledger; §6's waves table with exact barrier commands; §7's invariants, plus any table whose trigger in §3 fires (a meeting point always keeps its table, whatever the size); §8 when anything is open; §10.
+- **Drop**: the alternatives write-up in §3 (one line naming the approach is enough), §9 unless remainder exists, slices, and every §7 table whose trigger doesn't fire.
+- **§10 is filled by re-reading the plan from disk yourself**, without a fresh agent, one row per acceptance item and invariant.
+
+If the build finds the change crossing the bar (a third wave, a trust surface, a second subsystem), it stops before the wave that crosses it and the plan is brought up to the full template for the rest.
 
 ### Plans that answer a review
 

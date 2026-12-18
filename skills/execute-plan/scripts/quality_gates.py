@@ -31,7 +31,8 @@ Subcommands
            no command in backticks, is a usage error (exit 2).
   brief    Checks an agent's brief before it is sent: it names the build-rules file and
            the sections for the task's risk tags, lists the task's owned files, carries
-           every line of the plan's section 7, and names the self-check.
+           the plan's section 7 (its prose and every table row, except rows whose Task
+           column names only other tasks), and names the self-check.
 
 Output is plain text grouped by check, with path:line anchors. These are LEADS, not
 verdicts: every hit needs a human or model to confirm it against the code. Heuristics are
@@ -1126,19 +1127,44 @@ def task_row(path, task):
     return None
 
 
-def section_lines(path, number):
-    """Content lines of the plan's '## <number>.' section, without headings or table rules."""
-    out, on, fenced = [], False, False
+def section7_for(path, task):
+    """The lines of the plan's section 7 that a brief for `task` must carry.
+
+    Prose (invariants, runtime shape) and table headers go to every task. A table with a
+    Task column sends each row only to the tasks it names; a row with that cell empty, or
+    saying "all", goes to every task. A table with no Task column goes to every task."""
+    out, on, fenced, task_col = [], False, False, None
+    want = task.strip().lower()
     with open(path, errors="replace") as fh:
         for line in fh:
             s = line.strip()
             if s.startswith(("```", "~~~")):
                 fenced = not fenced
             if s.startswith("## ") and not fenced:
-                on = re.match(r"^##\s+%s[.\s]" % number, s) is not None
+                on = re.match(r"^##\s+7[.\s]", s) is not None
+                task_col = None
                 continue
-            if on and s and not s.startswith("#") and not re.match(r"^\|?[\s:|-]+\|?$", s):
+            if not on or not s or s.startswith("#"):
+                if not s.startswith("|"):
+                    task_col = None
+                continue
+            if re.match(r"^\|?[\s:|-]+\|?$", s):
+                continue
+            if not s.startswith("|"):
+                task_col = None
                 out.append(s)
+                continue
+            cells = [c.strip() for c in s.strip("|").split("|")]
+            if task_col is None:  # the first row of a table is its header
+                heads = [c.strip("*` ").lower() for c in cells]
+                task_col = next((i for i, h in enumerate(heads) if h in ("task", "tasks", "task id")), -1)
+                out.append(s)
+                continue
+            if task_col >= 0 and task_col < len(cells):
+                named = [w.lower() for w in re.findall(r"[A-Za-z0-9][\w.-]*", cells[task_col])]
+                if named and "all" not in named and want not in named:
+                    continue
+            out.append(s)
     return out
 
 
@@ -1187,11 +1213,12 @@ def cmd_brief(a):
     gone = [p for p in owned if p not in text]
     if gone:
         problems.append("owned files not listed: %s" % ", ".join(gone))
-    s7, flat = section_lines(a.plan, 7), squash(text)
+    s7, flat = section7_for(a.plan, a.task), squash(text)
     absent = [l for l in s7 if squash(l) not in flat]
     if absent:
-        problems.append("%d of the %d lines of the plan's section 7 aren't in the brief; the first: %s"
-                        % (len(absent), len(s7), absent[0][:100]))
+        problems.append("%d of the %d lines of the plan's section 7 this task needs aren't in the brief "
+                        "(prose, table headers, and rows whose Task cell names %s or is empty); the first: %s"
+                        % (len(absent), len(s7), a.task, absent[0][:100]))
     if "quality_gates.py" not in text:
         problems.append("no self-check: the brief never names quality_gates.py")
     if problems:
@@ -1199,7 +1226,7 @@ def cmd_brief(a):
         for p in problems:
             print("  " + p)
         return 1
-    print("ok: the brief for %s names %s, its %d owned files, all %d lines of section 7 and the self-check"
+    print("ok: the brief for %s names %s, its %d owned files, the %d lines of section 7 it needs and the self-check"
           % (a.task, ", ".join(sections), len(owned), len(s7)))
     return 0
 
