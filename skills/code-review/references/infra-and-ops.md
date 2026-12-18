@@ -2,7 +2,23 @@
 
 The operations pass. Use it whenever the diff touches IaC (Terraform, CloudFormation, Pulumi, CDK), CI/CD workflows, deploy scripts, container images, alarms and dashboards, or a bring-up runbook. Infra defects tend to be silent: the apply succeeds, the alarm stays green, and nothing works.
 
+## Lead-ins
+
+When the diff touches IaC, CI/CD, deploy scripts or runbooks, check these:
+
+- **Ordering.** Is a resource applied before the artifact it runs exists?
+- **Silent rollbacks.** Does a managed service roll back config while IaC reports success?
+- **Permission semantics.** A missing list permission turns 404 into 403, so trace how the consumer reads each response.
+- **Positive controls.** Every alarm and metric needs proof that its signal exists. Otherwise an alarm set to "not breaching" sits green forever.
+- **Blast radius of shared roots and modules.**
+- **Targeted applies** where the repo requires them.
+- **Every runbook step names something that exists**, with a verification command.
+- **Cross-repo merge order.**
+
+Verify external facts live, with read-only queries, when you can. Examples: `gh api …`, a cloud CLI `describe`, checking that a branch is pushed or an environment exists.
+
 ## Contents
+- Lead-ins
 - Read the repo's operational memory first
 - Verify external facts live
 - Ordering and silent rollbacks

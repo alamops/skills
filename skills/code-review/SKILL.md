@@ -269,83 +269,27 @@ The plan is a claim too, and it's larger than its task list. Walk every numbered
 
 ### Security & trust boundaries
 
-- **Injection / XSS / CSRF.**
-- **Tenant isolation.** Do operations on tenant-scoped resources apply the org, company or team filter? Can a user in one tenant read or affect another tenant's resources?
-- **Lookups scoped to the exact subject.** For example, `select … where parent_id = $1 limit 1`, with no key for the specific child and no `order by`, returns *some* row, like the author of *a* linked item rather than *this* one.
-- **Privilege granted for one item, applied to a batch.** Watch for an approval, a maintainer's command or an allowlist hit that gets stamped onto every item in a set.
-- **Approvals bound to what the approver saw.** That means the exact version (SHA, revision, etag), re-checked at execution, and invalidated by a later change. An edited or deleted approving event shouldn't re-fire the command.
-- **Untrusted parties.** Clients, workers, agents, webhook senders and PR authors must not do any of these:
-  - declare the facts used to validate them;
-  - move state to a terminal or privileged value;
-  - write where checked data is stored;
-  - have a marker in content they control treated as identity (check the actor, not the string).
-- **Authorization gaps.** Destructive operations need ownership checks. When a new privileged action is added, check that it's on the role allowlist.
-- **Pre-auth surface and fail-closed config.** Check payload, connection and handshake limits before authentication. Security settings must not be optional in production. Placeholder secrets (`CHANGE_ME`) must not be accepted. Compares must be constant-time. A kill switch must act as a ceiling and not be overridable from the runtime.
-- **Information disclosure.** Error bodies shouldn't leak stack traces or internal URLs. Secrets shouldn't appear in argv, URLs, logs or stored payloads. When the change brings a **new secret into an existing stream**, every existing consumer of that stream is in scope, including code outside the diff. One example is an OAuth code typed into a terminal whose output already feeds logs, watchdog excerpts and status lines. The author usually redacts the one sink they were looking at. Check that the redactor matches every shape the secret takes there: on the marker's line, on the next line, wrapped, or split.
-- **Atomicity.** Security-critical transitions (OAuth state consumption, lock claims) need to be atomic, not read-then-write.
-- **Timeouts and retry safety.** External calls need explicit timeouts. Non-idempotent operations retry only on connection-level errors.
-- **Multi-step flow completeness and orphaned state.** Every redirect destination needs a handler, and every temporary token needs a consumer. Early durable state must roll back when a later step fails.
-- **Source-of-truth verification.** Check auth against the provider, not proxies like cookie presence. Route protection should verify assurance level and membership.
-- **RLS / policy self-recursion.** A `USING` / `WITH CHECK` that queries the table it protects, directly or through a view, throws `42P17` at query time. Fix it with a `SECURITY DEFINER` helper. When a new query touches table T, scan T's *existing* policies too.
-- **Grants wider than the callers.** In Postgres a new function is executable by `PUBLIC` until revoked, and Supabase also grants `anon` and `authenticated` by default. A `SECURITY DEFINER` helper that clients can call directly lets any signed-in user run it with arguments of their choosing. Check each new function, scope and IAM action is granted only to the roles that call it directly. A helper called only from inside another `SECURITY DEFINER` function needs no client grant.
-
-Full checklist: `references/trust-boundaries.md`.
+Injection, tenant isolation, lookups scoped to the exact subject, batch privilege, approvals bound to a version, untrusted parties, authorization, fail-closed config, disclosure, atomicity, retry safety, multi-step flows, RLS recursion and grants wider than the callers. Read *Lead-ins* and the full checklist in `references/trust-boundaries.md`.
 
 ### Reliability & the real deployment shape
 
-Ask what happens with two instances, during a rolling deploy, on a crash between two steps, and during a dependency outage. Also ask what happens inside **one** process when other code runs during an `await` (see *Line by line* above):
-
-- **Ownership on broadcasts.** A broadcast (pub/sub, NOTIFY, an event) is handled by every instance. Does each one check that it owns the socket, lease or lock before acting?
-- **Module-level state treated as global truth.**
-- **Transactions.** Look for network or external calls inside a database transaction, and locks held across network latency. Another case is catching an error inside a transaction the database already aborted. Commit-then-rollback is the same problem.
-- **Supervision.** Background loops need supervision: no floating `void loop()`, overlapping `setInterval(async …)` runs need a single-flight guard, and an unguarded `JSON.parse` in an event listener can take the process down.
-- **Retries.** Every retry needs a cap, backoff with jitter, a dead state that alerts, and idempotent re-creation of external objects.
-- **Pools.** Watch for a connection held from a small pool while the code waits on another from the same pool.
-- **Cleanup parity.** Every path that ends a resource (complete, cancel, supersede, expire, crash) must clean up the same way.
-- **Serverless state.** Module state, in-memory queues or timers used for durable state are lost between invocations.
-
-Full checklist: `references/reliability.md`.
+Two instances, a rolling deploy, a crash between two steps, a dependency outage, and other code running during an `await`: broadcasts, module state, transactions, supervision, retries, pools, cleanup parity and serverless state. Read *Lead-ins* and the full checklist in `references/reliability.md`.
 
 ### Client apps and platform
 
-When the change runs on a device or in a browser, list the contexts it runs in (foreground, background, headless task, push handler, cold start from a link) and what state each has. Then check:
-
-- **OS rules on lifecycle calls.** A platform API called on background, boot, a headless task or wake that the platform refuses there. Android 12+ won't start a foreground service from the background. Cite the native source or platform docs.
-- **Permission states and shared dialogs.** Walk "allow once", undetermined with and without `canAskAgain`, and revoked-while-away against the app's own consent flags. Every screen using a shared gate calls its actions, and every dialog transition is handled.
-- **Sign-out and unreached paths.** New module-level caches are cleared on sign-out. Code behind a build flag, or device-only, has a test that simulates the platform's failure.
-
-Full checklist: `references/client-and-platform.md`.
+List the contexts the change runs in and what state each has, then check OS rules on lifecycle calls, permission states and shared dialogs, sign-out resets and paths no local run reaches. Read *Lead-ins* and the full checklist in `references/client-and-platform.md`.
 
 ### Performance
 
-- **In-memory aggregation.** Loading raw rows to compute totals, counts or groupings belongs in the data layer.
-- **Duplicate scans.** Several functions fetching the same slice independently.
-- **Partial vs. full period comparisons.** An in-progress period compared against a completed one.
-- **Sequential fan-out.** N awaited calls in a loop. Use bounded concurrency and hoist invariants.
-- **CPU-heavy synchronous work** on a latency-sensitive event loop.
+In-memory aggregation, duplicate scans, partial against full periods, sequential fan-out, and CPU-heavy work on a latency-sensitive loop. Read *Performance lead-ins* and the full checklist in `references/reliability.md`.
 
 ### Consistency
 
-- **Enum / constant alignment** across UI filters, dropdowns, backend writes and validators.
-- **Data-source consistency.** Two pages showing the same concept should use the same filters.
-- **Backend → frontend contract.** Pagination, sorting and filter metadata should actually be consumed.
-- **Redundant event paths.** One logical event shouldn't mutate twice, as when a server broadcast and an optimistic client update both run.
-- **Validation consistency** across sibling endpoints, and semantic correctness (hours 0–23).
-- **Single source of truth for business rules.** Client and server must enforce identical constraints.
-- **Mutual exclusion / co-dependency.** At least one of a group of optional fields must be required.
-- **Spec test names, by script.** When the spec or plan names its test cases, match each to a test by exact string. A mismatch (a curly apostrophe for a straight one) is a nit with both strings.
-- **Import order and layout against siblings.** Compare each touched file with two siblings that import the same modules. A linter with no import-order rule won't.
-- **Column-reference drift (schema ↔ code).** Grep the migrations for every column the code names. A missing one is a runtime `42703`. A new column that nothing reads is stranded.
+Enums and constants aligned across layers, the same filters for the same concept, contract metadata consumed, one mutation per event, validation and business rules matched between client and server, spec test names and import order, and columns that exist in a migration. Read *Consistency lead-ins* and the full checklist in `references/structure-and-wiring.md`.
 
 ### Structure
 
-- **The composition root stays wiring.** It shouldn't hold domain logic, raw SQL or module-level state.
-- **One writer per state.** When a transition table or state machine exists, every state write goes through it. Count the writers.
-- **The repo's size and layering limits.** Check file and function length budgets, import cycles, and duplicated helpers.
-- **No dependence on a library's private internals** without a recorded exit plan.
-- **No dark flags or placeholder jobs** dressed up as features.
-
-Full checklist: `references/structure-and-wiring.md`.
+The composition root stays wiring, one writer per state, the repo's size and layering limits, no reliance on a library's private internals, and no dark flags dressed up as features. Read *Structure lead-ins* and the full checklist in `references/structure-and-wiring.md`.
 
 ### Tests
 
@@ -380,20 +324,7 @@ Full checklist: `references/test-quality.md`.
 
 ### Infra, deploy and runbooks
 
-When the diff touches IaC, CI/CD, deploy scripts or runbooks, check these:
-
-- **Ordering.** Is a resource applied before the artifact it runs exists?
-- **Silent rollbacks.** Does a managed service roll back config while IaC reports success?
-- **Permission semantics.** A missing list permission turns 404 into 403, so trace how the consumer reads each response.
-- **Positive controls.** Every alarm and metric needs proof that its signal exists. Otherwise an alarm set to "not breaching" sits green forever.
-- **Blast radius of shared roots and modules.**
-- **Targeted applies** where the repo requires them.
-- **Every runbook step names something that exists**, with a verification command.
-- **Cross-repo merge order.**
-
-Verify external facts live, with read-only queries, when you can. Examples: `gh api …`, a cloud CLI `describe`, checking that a branch is pushed or an environment exists.
-
-Full checklist: `references/infra-and-ops.md`.
+When the diff touches IaC, CI/CD, deploy scripts or runbooks: ordering, silent rollbacks, permission semantics, positive controls on alarms, blast radius of shared modules, targeted applies, runbook steps that name real things, cross-repo merge order, and external facts verified live. Read *Lead-ins* and the full checklist in `references/infra-and-ops.md`.
 
 ### Documentation and error handling
 
@@ -478,43 +409,7 @@ When a should-fix list runs long, group it by area (Security / Reliability / Tes
 
 ### Examples
 
-```markdown
-**B1. The export permission check reads the owner of any document in the folder, not the one being exported.**
-`src/exports/authorize.ts:31-36`, `src/folders/attach.ts:88`
-
-`select owner_id from documents where folder_id = $1 limit 1` has no filter on the
-document being exported and no ordering, and any member can attach a document to a
-shared folder. The export then runs with whichever owner the database returns first.
-
-Scenario: a guest attaches their own document to a folder an admin owns; the admin
-exports the folder; the guest's document is exported under the admin's permissions,
-including fields the guest's role must never see.
-
-Siblings checked: `print.ts:44` ✘ same lookup; `share.ts:70` ✔ filters by document id;
-bulk export ✘ calls the same `authorize()`.
-
-Fix: filter the lookup by the document under export, and make folder-wide actions
-check each document's own permissions instead of inheriting the caller's. Add a test
-where one folder holds documents from two owners with different roles.
-```
-
-```markdown
-**M2. A whole batch of outbound webhook calls happens inside one database transaction.**
-`src/notify/dispatch.ts:40-112`
-
-Each row's HTTP call runs while the batch transaction holds row locks. Any later
-error rolls back every `sent` mark, so the next tick re-sends them. Locks are held
-across network latency, which blocks every other writer to those rows.
-
-Scenario: the fourth row hits a lock timeout after the first three webhooks were
-delivered; rollback; the next tick delivers those three again.
-
-Siblings checked: `retry-dispatch.ts:22` ✘ same batch transaction; `digest.ts` n/a,
-no external call.
-
-Fix: one short transaction per row (claim → commit → call → record), stop at the
-first failure within a sequence, and add a max-attempts dead state.
-```
+Two worked findings, a blocker and a must-fix, are in `references/finding-examples.md`. Read them before writing the first finding of a review.
 
 ## 8. Workflow
 

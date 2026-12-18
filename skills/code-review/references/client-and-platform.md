@@ -4,7 +4,16 @@ The pass for code that runs on someone's device: mobile and desktop apps, single
 
 Neither shows up in a unit test on a laptop, and both are cheap to find by reading. Start by listing the **execution contexts** the change runs in: the foreground UI, a background task, a headless JS task, a notification or push handler, a service worker, and a cold start from a deep link. For each one, note what state it has. A headless context has no in-memory store and often runs before persisted state is rehydrated.
 
+## Lead-ins
+
+When the change runs on a device or in a browser, list the contexts it runs in (foreground, background, headless task, push handler, cold start from a link) and what state each has. Then check:
+
+- **OS rules on lifecycle calls.** A platform API called on background, boot, a headless task or wake that the platform refuses there. Android 12+ won't start a foreground service from the background. Cite the native source or platform docs.
+- **Permission states and shared dialogs.** Walk "allow once", undetermined with and without `canAskAgain`, and revoked-while-away against the app's own consent flags. Every screen using a shared gate calls its actions, and every dialog transition is handled.
+- **Sign-out and unreached paths.** New module-level caches are cleared on sign-out. Code behind a build flag, or device-only, has a test that simulates the platform's failure.
+
 ## Contents
+- Lead-ins
 - Platform restrictions on lifecycle calls
 - Execution contexts and missing state
 - Permissions
