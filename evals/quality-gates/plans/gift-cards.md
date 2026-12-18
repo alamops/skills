@@ -32,3 +32,9 @@
 | A card balance never goes below zero | `debit()` in `src/cards.ts`, one conditional update |
 
 Runtime shape: two instances behind one load balancer; a crash between the debit and the receipt leaves the debit.
+
+| Lifecycle cell | Task | Built at | Test |
+| --- | --- | --- | --- |
+| A refund after a partial debit restores the balance | T1 | `src/cards.ts` refund() | `cards.test.ts` "partial refund" |
+| Each refund case has its own named test | T3 | `src/cards.test.ts` | `cards.test.ts` "refund" |
+| A debit twice with one key charges once | | `src/cards.ts` debit() | `cards.test.ts` "same key" |

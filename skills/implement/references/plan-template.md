@@ -72,8 +72,9 @@ Phase 3 of `implement` saves the plan to `docs/plans/<feature-slug>.md` with thi
    Delivery slices: when the change will be too big to review as one diff (roughly
    >1,500 changed lines, or several subsystems), the stack of PRs it ships as — each
    one wired, green, and deleting what it doesn't wire.
-## 7. Invariants, runtime shape & risks  (every table's rows end in | Built at | Test |,
-   both starting as "not built"; `ledger` lists the empty ones)
+## 7. Invariants, runtime shape & risks  (every table has a Task column, empty for rows every
+   task must respect, and its rows end in | Built at | Test |, both starting as "not built";
+   `ledger` lists the empty ones)
    Invariants: the rules every path must obey (who may trigger each privileged action,
    one writer per state, idempotency keys, what an approval binds to) and the single
    place each one is enforced — new paths route through it, they don't re-implement it.

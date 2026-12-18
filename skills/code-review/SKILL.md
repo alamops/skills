@@ -90,15 +90,13 @@ python3 scripts/quality_gates.py hygiene --repo <repo> --base <base-sha> --head 
 
 Every hit is a **lead, not a finding**. Confirm it against the code, then report it in your own words with a scenario, or drop it. Never pass an unconfirmed lead to the fixer as work: a list of a dozen "unwired exports" that turn out to be false costs a fix round. Hand the output to every pass below. If Python isn't available, run the same searches by hand.
 
-**Small change.** One pass, yourself, through every dimension in §5, including the interaction walk below when the change has a meeting point. Open the reference file of each dimension the diff touches. §5 only has the lead-ins.
+**Size the first review of a feature by its size and its risk.** The first round is where the build's own defects are cheapest to find, so every tier runs the contract trace and the suite. What scales is how many agents read the code. Count the changed logic lines (tests, fixtures, docs and generated files left out), pick the tier before you brief anyone, and write it and why in the header. **Small** is under about 300 logic lines in one subsystem, touching no trust-sensitive surface (auth, permissions, tenant scope, money, secrets), data migration or concurrency (background jobs, locks, retries, several instances): one pass, yourself, through every dimension in §5, including the interaction walk below when the change has a meeting point, plus the contract trace and the suite, and no extra agents. Open the reference file of each dimension the diff touches; §5 only has the lead-ins. **Medium** is any other change below the *Large change* bar: the full first review below. **Large**, as that section defines it, adds its passes on top. A later round that finds a defect a small-tier review could have seen says so in its header, as a first-review miss, and lifts the rest of the change to medium.
 
-**The first review of a feature runs at full power, whatever its size.** The first round is where the build's own defects are cheapest to find, and every one it misses costs a later round. So, even under 1,500 lines:
+The full first review, for medium and large changes:
 
 - **A contract-trace pass.** Quote each requirement from the ticket, the spec sections it cites, the product docs those cite, and every numbered rule, matrix cell and owner decision in the plan. Mark each met (file:line and the test that pins it) or not. A requirement with neither is a finding. Checking the plan task by task misses everything that sits outside the tasks.
 - **At least one correctness pass besides your own read**, and an interaction pass per meeting point.
-- **The suite, run.** Run every test script the repo defines at the reviewed head, or read the implementer's full log for that exact SHA. A red test is a finding until it's shown to fail at the base too. A first review that ran nothing leaves the failures that were already there for the second.
-
-A later round that finds a defect the first one could have seen says so in its header, as a first-review miss.
+- **The suite, run** (every tier). Read the implementer's full log for the reviewed head when one exists, such as the plan's barrier log, whose rows carry a hash of the tree. Run yourself only the test scripts the repo defines that no log at that exact head covers. Running the same suite a second time on the same tree finds nothing new. A red test is a finding until it's shown to fail at the base too. A first review that ran nothing leaves the failures that were already there for the second.
 
 **Large change.** Roughly more than 1,500 changed lines, several subsystems, a trust-sensitive surface, or infrastructure. Run parallel agents, spawned in one message, each reading the same pinned worktree. On Claude Code, use `general-purpose` agents briefed to be strictly read-only. A search-only agent type is built to locate code, not to audit it, so it misses what this needs. There are three kinds of pass. Every large review needs the first two, and the third whenever the change has a meeting point (defined below):
 
@@ -128,6 +126,8 @@ Each correctness pass also reads **every changed hunk** in its area and asks §5
 **Size correctness passes by changed lines, not by subsystem.** Keep each one to roughly 1,500 changed lines of logic. Split a big subsystem by file group, and give a single huge file to its own pass. A reviewer given a 300-line diff tends to catch these line-level bugs. Given 5,000 lines, it skims, and these are the bugs it drops first. Tests, fixtures and docs go to the pass that owns the code they cover, so it can check them against that code.
 
 **Count before you brief.** Measure the changed logic lines (`git diff --numstat`, leaving out tests, fixtures, docs and generated files). You need at least that number divided by 1,500 correctness passes, rounded up, on top of the dimension and interaction passes. Write both numbers in the report header. Six passes in total over 7,800 logic lines feels thorough and isn't.
+
+**Don't count lines another review in this build already read line by line.** When the build reviewed its waves or slices as it went (`execute-plan` and `implement` do), the findings ledger and the plan's barrier log name each reviewed range. Leave those lines out of the correctness-pass count, provided their ledger rows are closed and no later commit changed them. The contract trace, the dimension passes and the interaction passes still cover the whole change, because they need every wave in view at once, and a wave review never saw the seams between waves. Write in the header which ranges you counted as already read, and by which review.
 
 **If you'll run fewer passes than that, say what went unread.** Name the areas that got a light read in the header. "0 must-fix" and the verdict don't cover them, so don't approve the whole change: ask for it in slices, or for another review of those areas.
 
@@ -165,7 +165,7 @@ Without a sub-agent tool, or when the run forbids spawning, run the passes yours
 
 When an earlier review exists, the re-review has two jobs, in this order. The earlier review can be PR comments, a pasted review, a `docs/reviews/` file, or a fix plan with a finding ledger.
 
-A re-review of the whole change still meets §3's pass count, or states the narrower scope it covers. Cut the code along different lines from the last round: by flow if it went by file, or the other way round. The same cut finds the same things again and misses the same seams again.
+**Scope the re-review to what changed since the last review.** The last round already read the rest of the change at full power. Reading all of it again every round is what makes a review → fix → review loop slow, and it mostly finds what the last round found. So a re-review covers the fix delta (`git diff <reviewed-head>..<new-head>` plus untracked files), every reader, caller and sibling of what it touches (from a grep of the repo, not the diff), the interaction passes whose meeting point it changed, and the earlier findings, scored as below. Size its correctness passes by the delta's logic lines, divided by 1,500 as in §3. Run §3's full pass count over the whole change again only when the first review was underpowered (below), when the delta is more than about 1,500 logic lines or a third of the change, or when the user asks for a full re-review. Put the scope you used in the header. When you read beyond the delta, cut the code along different lines from the last round: by flow if it went by file, or the other way round. The same cut finds the same things again and misses the same seams again.
 
 **If the first review was underpowered**, because it ran fewer passes than §3 asks, skipped the contract trace or ran no tests, this round does what it skipped, on the whole change, before scoring. Scoring only the fix delta leaves the build's own defects unseen for as many rounds as the loop runs.
 
@@ -174,7 +174,7 @@ A re-review of the whole change still meets §3's pass count, or states the narr
 - Trace each fix end to end. "The cited line changed" doesn't count. Rebuild the original scenario and check that it no longer works.
 - A fix that closes the cited path but leaves a sibling path open is **partial**.
 - A regression test that fails at the old commit only because its imports or routes didn't exist yet was never red *for the bug*. That finding is unproven, so ask how the test was shown red.
-- **Revert each fix and run its test.** For every must-fix and should-fix scored *fixed*, undo the fix's lines in a scratch copy and run the test the fix names. One that stays green is a test gap, reported this round. Do it from the first re-review, not after several rounds have trusted "red before the fix".
+- **Check that each fix's test was red for the bug.** For every must-fix and should-fix scored *fixed*, read the proof the fixer recorded: the finding ledger's *Proof* cell, with the test's name and its red output at the commit you reviewed. Accept it when the output fails on the test's assertion and describes the bug. Revert the fix in a scratch copy and run the test yourself when the proof is missing, fails only on an import or a missing route, or the test changed after the red run. Do it from the first re-review, not after several rounds have trusted "red before the fix". A test that stays green with the fix reverted is a test gap, reported this round.
 - Put the counts in a scorecard table by area (fixed / partial / not fixed / regressed). Name the not-fixed and partial items with their original IDs **and** titles.
 
 **2. Review what the fix round introduced.** Fix rounds go wrong in predictable ways. Check each:
@@ -428,9 +428,9 @@ Review progress:
 - [ ] Target identified and pinned (head SHA, base SHA)
 - [ ] Intent, contract (spec/plan location), repo rules, and claims gathered
 - [ ] Gates run (wiring, hygiene); every lead confirmed or dropped, none passed on unconfirmed
-- [ ] First review of a feature: contract trace, a correctness pass besides mine, the suite run at head (or the implementer's log for it)
-- [ ] Earlier review scored (re-reviews only), each fix reverted and its test run; what an underpowered first review skipped done now
-- [ ] Correctness passes ≥ changed logic lines ÷ 1,500, counted before briefing (… lines → … passes)
+- [ ] First review of a feature: tier picked (small / medium / large, and why); contract trace; the suite run at head (or the implementer's log for it); medium and up: a correctness pass besides mine
+- [ ] Earlier review scored (re-reviews only), each fix's red proof checked and reverted where it's missing or weak; what an underpowered first review skipped done now
+- [ ] Correctness passes ≥ changed logic lines not already read by a wave or slice review ÷ 1,500, counted before briefing (… lines → … passes); a re-review counts the fix delta only, unless §4 calls for a full one
 - [ ] Interaction pass per meeting point, each started from a grep with its count (entities: …; axes: …; shared inputs: …; late results: …; limited resources: …), or none
 - [ ] All changed files reviewed (dimension passes: …; correctness passes: …)
 - [ ] Every changed hunk asked the *Line by line* questions (awaits, out-of-order writes, results landing where the user changed things, new listeners on shared inputs, queue scope, releases, rollbacks, windows, keys, branches, input transforms, failed lookups, inputs to things the code doesn't own, work that runs again and again, rule order, local copies of shared state)

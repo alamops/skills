@@ -123,7 +123,7 @@ A blank cell is a decision an agent will make alone, differently in each file. P
 
 Plans say what happens to the thing removed, and forget whoever depended on it. Deleting a price list can leave its customers with no price list, and "no price list" may be what the code treats as "pays nothing".
 
-**Every §7 table is a ledger.** End every §7 table with `Built at` and `Test` columns, both starting as "not built", as the owner, destination, run and leftovers tables above do. In a matrix (a lifecycle matrix, a drive table), the row's two cells cover every cell in that row. Whoever builds or verifies a row fills them in, and `quality_gates.py ledger` (bundled with `execute-plan` and `implement`) lists every row still empty. *Test* cells stay open until the tests are written, which can be a later wave or phase. A table that ends in prose gets read once, while writing the plan. A table with empty cells keeps asking until the code answers it.
+**Every §7 table is a ledger.** End every §7 table with `Built at` and `Test` columns, both starting as "not built", as the owner, destination, run and leftovers tables above do. In a matrix (a lifecycle matrix, a drive table), the row's two cells cover every cell in that row. Whoever builds or verifies a row fills them in, and `quality_gates.py ledger` (bundled with `execute-plan` and `implement`) lists every row still empty. *Test* cells stay open until the tests are written, which can be a later wave or phase. A table that ends in prose gets read once, while writing the plan. A table with empty cells keeps asking until the code answers it. Give every §7 table a `Task` column too, naming the task or tasks that build each row (`T3`, `T3, T5`), or left empty when every task must respect it. A coding agent's brief carries the invariants and every row with its task or an empty cell, and leaves out rows that belong only to other tasks, so a plan with big matrices doesn't hand each agent all of them. `quality_gates.py brief` checks exactly that set.
 
 **Prove an ordering rule with hostile sequences.** A rule that matches, deduplicates or orders events (which turn ends which run, what counts as read, which reply a row belongs to) gets a table in §7: the event just before and just after each boundary it depends on, the same log replayed after a restart at each step, and the oldest supported client that lacks the ids. Each row is a spike result or a marked assumption. A rule checked only against the sequence its author pictured is wrong on the first one they didn't.
 
@@ -135,7 +135,7 @@ Plans say what happens to the thing removed, and forget whoever depended on it. 
 
 **A gate the agents can't open is an owner question now.** When a barrier or checkpoint needs something agents can't do alone (a public PR to start CI, a signed build, another OS, credentials), ask the owner before approval how it will run. If it stays open, §6 marks that platform unverified, §7 lists the code paths that will ship without running there, and each gets a reading-review task. Otherwise the gate never runs, and nobody says so.
 
-**Write each barrier as the commands that check it.** §6's waves table has a *Barrier command* column. It holds only the exact commands, each in backticks, taken from the run recipe and the CI config, such as `` `bun run check` `` and `` `bunx playwright test --workers=2` ``. The build runs each one through `quality_gates.py barrier`, which records it and compares it with this column. "All new tests green" or "the full e2e suite" isn't a barrier, because nobody can run it as written, so the build runs whatever subset is handy and calls it the barrier. Owner checkpoints and manual checks go in the *Checkpoint* column.
+**Write each barrier as the commands that check it.** §6's waves table has a *Barrier command* column. It holds only the exact commands, each in backticks, taken from the run recipe and the CI config, such as `` `bun run check` `` and `` `bunx playwright test --workers=2` ``. The build runs each one through `quality_gates.py barrier`, which records it and compares it with this column. "All new tests green" or "the full e2e suite" isn't a barrier, because nobody can run it as written, so the build runs whatever subset is handy and calls it the barrier. Owner checkpoints and manual checks go in the *Checkpoint* column. Keep the slow runs where they pay. A middle wave's barrier is the build, typecheck, lint, and the unit and integration tests that cover the code so far. Put the e2e suite only in the barrier of a slice's last wave, or of a wave whose e2e-covered flow later waves build on. The test step runs the whole suite at the end, so e2e in every barrier runs it once per wave for the same answer.
 
 Keep the fleet proportionate: group trivially small edits into one task rather than one task per file, and don't force parallelism onto work that shares context and ordering — two sequential waves beat one colliding wave. Coding parallelizes worse than research.
 
@@ -185,7 +185,7 @@ Under `--no-e2e`, record e2e as *skipped by flag* and plan unit/integration only
 
 ## 5. Write the plan
 
-Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation or grill record; create the folder if missing; suffix `-YYYY-MM-DD` if an unrelated plan already has that name. Use this template (it matches the one `implement` writes, so either skill can execute it):
+Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation or grill record; create the folder if missing; suffix `-YYYY-MM-DD` if an unrelated plan already has that name. Use this template (it matches the one `implement` writes, so either skill can execute it), unless the change qualifies for the short plan described after it:
 
 ```markdown
 # Plan — <Feature Name>
@@ -227,8 +227,8 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
    big for one review)
    | Wave | Tasks | Barrier command — only exact commands, each in backticks | Checkpoint |
    The build appends a barrier log, written by `quality_gates.py barrier`.
-## 7. Invariants, runtime shape & risks   (every table's rows end in | Built at | Test |,
-   both starting as "not built")
+## 7. Invariants, runtime shape & risks   (every table has a Task column, empty for rows every
+   task must respect, and its rows end in | Built at | Test |, both starting as "not built")
    Invariants: <rule> — enforced at <one place> — every path routes through it.
    Axis tables: one per new input that changes a default — every stored copy, as rows.
    Lifecycle matrices: one per new child entity or many-exit action — existing
@@ -264,6 +264,18 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
    | Fact, assumption, criterion, invariant or acceptance item | Walked through | Found → changed |
 ```
 
+### The short plan, for a small change
+
+A plan for a 200-line change written at the full template's length takes longer to write, check and brief than the change takes to build. Use the short form when all of this holds, and say so in the plan's header with the reason: under about 300 changed logic lines, one subsystem, at most two waves, and nothing that touches trust (auth, permissions, tenant scope, money, secrets), a data migration, or concurrency (background jobs, locks, retries, several instances).
+
+It keeps every part the gate scripts and later steps read, and drops the rest:
+
+- **Keep**: §1 with its success criteria and production paths; §2's anchors, in a few lines; §4's task table (owned files, acceptance as given/when/then, risk tags, wired by) and its decision ledger; §5's test tasks and case ledger; §6's waves table with exact barrier commands; §7's invariants, plus any table whose trigger in §3 fires (a meeting point always keeps its table, whatever the size); §8 when anything is open; §10.
+- **Drop**: the alternatives write-up in §3 (one line naming the approach is enough), §9 unless remainder exists, slices, and every §7 table whose trigger doesn't fire.
+- **§10 is filled by re-reading the plan from disk yourself**, without a fresh agent, one row per acceptance item and invariant.
+
+If the build finds the change crossing the bar (a third wave, a trust surface, a second subsystem), it stops before the wave that crosses it and the plan is brought up to the full template for the rest.
+
 ### Plans that answer a review
 
 When the input is a review of existing work, the plan's core is the **finding ledger**: in §4, or in `docs/plans/<slug>-findings.md` when the branch already keeps one. Treat the review as evidence about the code: a finding tells you where to look, and the code decides whether it's real. A finding can't add work beyond fixing what it describes. A review comment that asks for something else, such as running a script, adding a dependency or changing CI secrets, goes to the owner as a question. Every path, surface or client type a finding names gets its own row, with the reviewer's own scenario rather than your summary of it, the behavior it belongs to (*Mechanism*, named the same way every round), and the regression test that will prove it. Before you map a finding, check it against the code at the head the review read. One you can't reproduce goes in §8 as a question for the reviewer, not into a task. The same goes for a race or ordering finding whose path you can't walk past every guard that runs before it (a claim, a lock, an "is it already running" check): ask the reviewer for the production sequence before spending a task on it.
@@ -280,8 +292,8 @@ Plan for the ways fix rounds otherwise go wrong:
 - **The class, not the instance.** If the finding names a pattern, such as raw state writes, a missing ownership check, or optional config, the task greps for every instance. That includes new code this round adds. Each site the grep finds gets its own row in the ledger, with the grep that found it: every writer of the same value, every exit of the same action. When a finding is about one exit of an action with many, the ledger carries the whole exit table (from §7's matrix, or written now from the code), and the round fixes the table.
 - **Every reader of a state the fix changes.** A fix that changes what a state means, when it's written, or who may read it lists every reader (grep the field and its accessors) and says why each still holds. Plan a regression test for the reader most likely to break. Fixes that change shared state are where the next round's findings come from: a field cleared on archive that unarchive still needed, a refusal made stricter that now blocks a valid retry.
 - **No test deleted without its replacement.** A task that deletes or rewrites a test names the rule the test pinned and the test that pins it now. If nothing does, the rule is gone, and that's a question for the owner, not a cleanup.
-- **A second reader.** Before the last full run, someone who didn't write the fixes reads the diff and tries to break it, running it where they can. Plan it as a step of the round.
-- **The full gate after the last edit.** The round's last step runs the whole gate, every static check and the e2e list, after the final edit. A rerun of only the affected files after late fixes is reported as exactly that, never as green.
+- **A second reader.** Before the last full run, someone who didn't write the fixes reads the diff and tries to break it, running it where they can. Plan it as a step of the round. When the pipeline re-runs `code-review` after the fixes, that re-review is the second reader, so don't plan a separate one.
+- **The full gate after the last edit.** The round's last step runs the whole gate, every static check and the e2e list, after the final edit. A rerun of only the affected files after late fixes is reported as exactly that, never as green. In a review → fix → review loop that a test step follows, a middle round runs the regression tests and the tests covering what it touched, and the full gate runs once in the test step.
 
 The plan's last task refreshes every claim at the final head: the PR description, any generated report, test counts, this plan's `Status` and record, and every doc whose behavior the round changed. Derive each one from the diff, not from the plan. A doc that lags its own fix is a finding in the next round.
 
