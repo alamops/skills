@@ -39,7 +39,9 @@ When a rule conflicts with the repo's own written conventions (CLAUDE.md, lesson
 - **No placeholders in production.** No `TODO`/`FIXME`, no `''`/`[]`/`null` returned to satisfy a type, no always-throwing stub, no exported no-op on a real path.
 - **Every reachable state has handling.** Cover errors, empty, permission-denied, and boundaries (0, 1, max, max+1). A `catch` that swallows the error is not handling.
 - **Keep the structure.** Domain logic doesn't go in the composition root. Respect the repo's file and function size limits. Moving a big function into its own file doesn't break it up. Don't create import cycles.
-- **Leave nothing untrue.** A doc comment, file header, README line or example your change made false gets updated in your owned files, and reported when it sits outside them.
+- **Leave nothing untrue.** A doc comment, file header, README line or example your change made false gets updated in your owned files, and reported when it sits outside them. That includes a line that said your feature was missing ("until ticket 8 ships", "cites nothing", "file, note or task"): grep for the ticket id, deferral phrases and lists of the old values. When you edit a sentence, re-read its whole paragraph at head.
+- **The written spec beats the nearest sibling.** When existing code does something differently from the spec or the product docs it cites (a date format, where a row navigates), build what the spec says, and report the sibling. Never edit the spec or contract to match your code. A change to it is the owner's, proposed on its own and marked unapproved.
+- **A wire contract lives in the type.** A field that must not reach a strict response schema or another service is left out of the exported type (`Omit<…>`), not only stripped at runtime, and a test through the real route or API wrapper shows it absent. A destructure the compiler doesn't check fails as a 500 in production.
 - **A rule you discover applies everywhere.** When you find a rule the code must follow (a call that has to come before every channel join, a header every request needs), check every site in your files, ported code included, and report the rule so the coordinator can sweep the rest. A rule fixed at the one site you were looking at is still broken everywhere else.
 - **Stop only what you started**, by the PID, port or session you recorded. Never by name or pattern: `pkill -f "bun test"` also kills the user's run and every other agent's.
 - **Stay on the plan.** Work outside your task's scope, even something that obviously needs doing, is reported back, not built. Unplanned "passes" are how a reviewable change turns into an unreviewable one.
@@ -161,6 +163,7 @@ A reminder job that emails overdue customers, 50 a run, oldest invoice first, pa
 - **Pick one clock.** Compare database timestamps with the database clock.
 - **Every `order by` on a non-unique column gets a unique tiebreaker.**
 - **Prune what grows**: caches, temp directories, mirrors, logs.
+- **No request per row on a list with no cap.** Read the list caches the sibling rows already use, paging while a row is missing. One fetch per visible row, refetched on a timer, grows with every row the user adds.
 
 ## Client apps, platforms and lifecycles (`platform`)
 
@@ -171,6 +174,7 @@ The operating system, browser or runtime has rules the code can't see, and they 
 - **Permissions have more than two states.** Handle undetermined with and without `canAskAgain`, "allow once", "while using" vs "always", and a permission revoked in Settings while the app was in the background. Re-read the permission when the app returns to the foreground. Don't trust the value from before.
 - **Write down every transition of a dialog or gate, and handle each.** That means opening it, each button, closing by itself because the state behind it changed, coming back from Settings or another app, and a remount while it's open. A dialog handled for the button the author tested gets stuck on the others.
 - **Navigation parameters are honored in every state.** A deep link or route param that names a tab, item or mode this state doesn't have lands on a stated fallback, on a warm start and a cold one.
+- **An accessibility label says what the row shows.** A void, deleted, done or disabled state goes in the label, not only in the styling. A screen reader hears the label, so a voided record read out by its bare name sounds active.
 - **Code no local run reaches is unverified.** That covers a path behind a build flag no test turns on, and one that only runs on a device. Give it a unit test that makes the mocked platform call fail the way the platform does, for example throw when the app state is `background`. Then name it in your report as needing a device check.
 
 ## Files, paths and sizes (`trust`)
@@ -205,6 +209,9 @@ The operating system, browser or runtime has rules the code can't see, and they 
 ## Tests you write (`tests`)
 
 - **A test must be able to fail** for the bug it names. Prove it by breaking the behavior in a scratch copy.
+- **Every guard you add has a test that goes red without it.** That means each filter or scope clause (tenant, project, owner), order rule, size or encoding cut, strip before a strict schema, and fallback, failed or silent path. Break each one in turn and name the test that fails. One broken line per test file shows the file can fail, not that each guard is pinned.
+- **Test the real request.** At least one test per new or changed call goes through the real API wrapper or route and asserts every field the contract requires, on every branch (confirm and cancel). A test that stops at a mock above the request body stays green when a field is dropped.
+- **Tests never reach the real programs.** When the code starts external programs (an agent CLI, a package manager, a browser), tests pin each one to a fake or to nothing, and the spawn point refuses under the test flag. Prove the pins hold on this machine before the first suite run. A test that reaches an installed, signed-in CLI acts with the developer's account.
 - **Don't write vacuous tests.**
   - Don't assert what a constraint already guarantees.
   - Check a transition's legality, not its membership in a list of states.
@@ -232,5 +239,5 @@ Run this after the code is written and before you report back. Report each step'
    `python3 <skill>/scripts/quality_gates.py hygiene --worktree --paths <owned files>` and `wiring --worktree --paths <owned files>`.
    Fix every hit that's real. For each hit you leave, say why it isn't a defect.
 4. **Run the narrowest checks that cover your files**: typecheck, lint, and the existing tests for the module. Include the command and its result. If something can't run here (no database, no credentials), say so.
-5. **Check acceptance item by item.** For each criterion, give the evidence: a file:line, a test name, or a command output. "Implemented" is not evidence.
+5. **Check acceptance item by item.** For each criterion, give the evidence: a file:line, a test name, or a command output. "Implemented" is not evidence. For each guard you added, give the test that went red when you broke it.
 6. **Name what you couldn't verify, and what you're unsure about.** A risk you name gets looked at, and a hidden one gets shipped.

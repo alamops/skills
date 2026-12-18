@@ -2,7 +2,30 @@
 
 The architecture-and-spec pass. Its first job: find out whether the running system actually does what the change says it does. Structure comes second.
 
+## Structure lead-ins
+
+- **The composition root stays wiring.** It shouldn't hold domain logic, raw SQL or module-level state.
+- **One writer per state.** When a transition table or state machine exists, every state write goes through it. Count the writers.
+- **The repo's size and layering limits.** Check file and function length budgets, import cycles, and duplicated helpers.
+- **No dependence on a library's private internals** without a recorded exit plan.
+- **No dark flags or placeholder jobs** dressed up as features.
+
+## Consistency lead-ins
+
+- **Enum / constant alignment** across UI filters, dropdowns, backend writes and validators.
+- **Data-source consistency.** Two pages showing the same concept should use the same filters.
+- **Backend → frontend contract.** Pagination, sorting and filter metadata should actually be consumed.
+- **Redundant event paths.** One logical event shouldn't mutate twice, as when a server broadcast and an optimistic client update both run.
+- **Validation consistency** across sibling endpoints, and semantic correctness (hours 0–23).
+- **Single source of truth for business rules.** Client and server must enforce identical constraints.
+- **Mutual exclusion / co-dependency.** At least one of a group of optional fields must be required.
+- **Spec test names, by script.** When the spec or plan names its test cases, match each to a test by exact string. A mismatch (a curly apostrophe for a straight one) is a nit with both strings.
+- **Import order and layout against siblings.** Compare each touched file with two siblings that import the same modules. A linter with no import-order rule won't.
+- **Column-reference drift (schema ↔ code).** Grep the migrations for every column the code names. A missing one is a runtime `42703`. A new column that nothing reads is stranded.
+
 ## Contents
+- Structure lead-ins
+- Consistency lead-ins
 - Wiring: is it reachable from production?
 - The outputs the objective names
 - Claims audit

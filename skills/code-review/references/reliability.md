@@ -11,7 +11,30 @@ Before reading the code, establish the **deployment shape** from the infra, the 
 
 If it isn't written down anywhere, that's a question for the author, and several findings below depend on the answer.
 
+## Lead-ins
+
+Ask what happens with two instances, during a rolling deploy, on a crash between two steps, and during a dependency outage. Also ask what happens inside **one** process when other code runs during an `await` (see *Line by line* in SKILL.md):
+
+- **Ownership on broadcasts.** A broadcast (pub/sub, NOTIFY, an event) is handled by every instance. Does each one check that it owns the socket, lease or lock before acting?
+- **Module-level state treated as global truth.**
+- **Transactions.** Look for network or external calls inside a database transaction, and locks held across network latency. Another case is catching an error inside a transaction the database already aborted. Commit-then-rollback is the same problem.
+- **Supervision.** Background loops need supervision: no floating `void loop()`, overlapping `setInterval(async …)` runs need a single-flight guard, and an unguarded `JSON.parse` in an event listener can take the process down.
+- **Retries.** Every retry needs a cap, backoff with jitter, a dead state that alerts, and idempotent re-creation of external objects.
+- **Pools.** Watch for a connection held from a small pool while the code waits on another from the same pool.
+- **Cleanup parity.** Every path that ends a resource (complete, cancel, supersede, expire, crash) must clean up the same way.
+- **Serverless state.** Module state, in-memory queues or timers used for durable state are lost between invocations.
+
+## Performance lead-ins
+
+- **In-memory aggregation.** Loading raw rows to compute totals, counts or groupings belongs in the data layer.
+- **Duplicate scans.** Several functions fetching the same slice independently.
+- **Partial vs. full period comparisons.** An in-progress period compared against a completed one.
+- **Sequential fan-out.** N awaited calls in a loop. Use bounded concurrency and hoist invariants.
+- **CPU-heavy synchronous work** on a latency-sensitive event loop.
+
 ## Contents
+- Lead-ins
+- Performance lead-ins
 - Async interleaving in one process
 - Multiple instances and rolling deploys
 - Transactions and locks

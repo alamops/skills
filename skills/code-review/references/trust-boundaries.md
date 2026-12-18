@@ -12,7 +12,30 @@ The security pass. Start by drawing the boundaries: who can send input to this s
 
 For every privileged action, such as running code, spending money, writing to an external system, reading another tenant's data or changing a mode, ask: **which of these parties can cause it, and what stops the ones who shouldn't?**
 
+## Lead-ins
+
+- **Injection / XSS / CSRF.**
+- **Tenant isolation.** Do operations on tenant-scoped resources apply the org, company or team filter? Can a user in one tenant read or affect another tenant's resources?
+- **Lookups scoped to the exact subject.** For example, `select … where parent_id = $1 limit 1`, with no key for the specific child and no `order by`, returns *some* row, like the author of *a* linked item rather than *this* one.
+- **Privilege granted for one item, applied to a batch.** Watch for an approval, a maintainer's command or an allowlist hit that gets stamped onto every item in a set.
+- **Approvals bound to what the approver saw.** That means the exact version (SHA, revision, etag), re-checked at execution, and invalidated by a later change. An edited or deleted approving event shouldn't re-fire the command.
+- **Untrusted parties.** Clients, workers, agents, webhook senders and PR authors must not do any of these:
+  - declare the facts used to validate them;
+  - move state to a terminal or privileged value;
+  - write where checked data is stored;
+  - have a marker in content they control treated as identity (check the actor, not the string).
+- **Authorization gaps.** Destructive operations need ownership checks. When a new privileged action is added, check that it's on the role allowlist.
+- **Pre-auth surface and fail-closed config.** Check payload, connection and handshake limits before authentication. Security settings must not be optional in production. Placeholder secrets (`CHANGE_ME`) must not be accepted. Compares must be constant-time. A kill switch must act as a ceiling and not be overridable from the runtime.
+- **Information disclosure.** Error bodies shouldn't leak stack traces or internal URLs. Secrets shouldn't appear in argv, URLs, logs or stored payloads. When the change brings a **new secret into an existing stream**, every existing consumer of that stream is in scope, including code outside the diff. One example is an OAuth code typed into a terminal whose output already feeds logs, watchdog excerpts and status lines. The author usually redacts the one sink they were looking at. Check that the redactor matches every shape the secret takes there: on the marker's line, on the next line, wrapped, or split.
+- **Atomicity.** Security-critical transitions (OAuth state consumption, lock claims) need to be atomic, not read-then-write.
+- **Timeouts and retry safety.** External calls need explicit timeouts. Non-idempotent operations retry only on connection-level errors.
+- **Multi-step flow completeness and orphaned state.** Every redirect destination needs a handler, and every temporary token needs a consumer. Early durable state must roll back when a later step fails.
+- **Source-of-truth verification.** Check auth against the provider, not proxies like cookie presence. Route protection should verify assurance level and membership.
+- **RLS / policy self-recursion.** A `USING` / `WITH CHECK` that queries the table it protects, directly or through a view, throws `42P17` at query time. Fix it with a `SECURITY DEFINER` helper. When a new query touches table T, scan T's *existing* policies too.
+- **Grants wider than the callers.** In Postgres a new function is executable by `PUBLIC` until revoked, and Supabase also grants `anon` and `authenticated` by default. A `SECURITY DEFINER` helper that clients can call directly lets any signed-in user run it with arguments of their choosing. Check each new function, scope and IAM action is granted only to the roles that call it directly. A helper called only from inside another `SECURITY DEFINER` function needs no client grant.
+
 ## Contents
+- Lead-ins
 - Identity and scoping
 - Approvals, versions and time
 - Untrusted components

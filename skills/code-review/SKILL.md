@@ -88,9 +88,17 @@ python3 scripts/quality_gates.py hygiene --repo <repo> --base <base-sha> --head 
 - configuration: env reads outside config, and literals that duplicate config defaults;
 - commit messages that don't match their diff size.
 
-Every hit is a **lead, not a finding**. Confirm it against the code, then report it in your own words with a scenario, or drop it. Hand the output to every pass below. If Python isn't available, run the same searches by hand.
+Every hit is a **lead, not a finding**. Confirm it against the code, then report it in your own words with a scenario, or drop it. Never pass an unconfirmed lead to the fixer as work: a list of a dozen "unwired exports" that turn out to be false costs a fix round. Hand the output to every pass below. If Python isn't available, run the same searches by hand.
 
 **Small change.** One pass, yourself, through every dimension in §5, including the interaction walk below when the change has a meeting point. Open the reference file of each dimension the diff touches. §5 only has the lead-ins.
+
+**The first review of a feature runs at full power, whatever its size.** The first round is where the build's own defects are cheapest to find, and every one it misses costs a later round. So, even under 1,500 lines:
+
+- **A contract-trace pass.** Quote each requirement from the ticket, the spec sections it cites, the product docs those cite, and every numbered rule, matrix cell and owner decision in the plan. Mark each met (file:line and the test that pins it) or not. A requirement with neither is a finding. Checking the plan task by task misses everything that sits outside the tasks.
+- **At least one correctness pass besides your own read**, and an interaction pass per meeting point.
+- **The suite, run.** Run every test script the repo defines at the reviewed head, or read the implementer's full log for that exact SHA. A red test is a finding until it's shown to fail at the base too. A first review that ran nothing leaves the failures that were already there for the second.
+
+A later round that finds a defect the first one could have seen says so in its header, as a first-review miss.
 
 **Large change.** Roughly more than 1,500 changed lines, several subsystems, a trust-sensitive surface, or infrastructure. Run parallel agents, spawned in one message, each reading the same pinned worktree. On Claude Code, use `general-purpose` agents briefed to be strictly read-only. A search-only agent type is built to locate code, not to audit it, so it misses what this needs. There are three kinds of pass. Every large review needs the first two, and the third whenever the change has a meeting point (defined below):
 
@@ -125,7 +133,7 @@ Each correctness pass also reads **every changed hunk** in its area and asks §5
 
 **Interaction passes** go one meeting point at a time. A meeting point is one of the five kinds below: a place where new code meets code that was already there and has to share something with it. Each pass lists the existing side from the repo (a grep, the lifecycle docs, the state machine), not from the diff, and puts the grep's command and count at the top of its output. Then it walks each pairing end to end:
 
-- **A new entity**, a new kind of thing that lives among existing ones (a task kind, a child record, a job type), meets Stop, Retry, Restart, archive and unarchive, delete, boot reconcile, and every retry, hold and pause path the codebase already has.
+- **A new entity**, a new kind of thing that lives among existing ones (a task kind, a child record, a job type), meets Stop, Retry, Restart, archive and unarchive, delete, boot reconcile, and every retry, hold and pause path the codebase already has. Walk the states the code can only infer too (unknown, unreadable, waiting on an end it can't verify, owned by an older build), and the same action sent twice. On a client, a new card, widget, row or message kind meets the widgets sharing its slot or queue, every tap handler and in-flight guard (a double tap, a swap under the finger), every reload path, analytics that count views, every other copy of the record on screen, and its accessibility label.
 - **A new axis**, an input that now changes a default (a sign-in class, a tier, a region), meets every stored copy of the value it governs: the record, profiles, templates, a form's remembered choice, duplicates, imports and moves between kinds, in both directions.
 - **A new handler of a shared input** (a key or shortcut, a document- or window-level listener, focus, paste) meets every existing handler of that input, with the new one inside, above and beside each. Who gets the input, and what does the user see?
 - **A late result**, one that lands after an await in something the user can change while it's pending (a field, a form, a draft), meets every path that submits, clears, closes, hides, disables or reuses that destination, and the user typing on. Where does the result go in each case?
@@ -159,15 +167,20 @@ When an earlier review exists, the re-review has two jobs, in this order. The ea
 
 A re-review of the whole change still meets §3's pass count, or states the narrower scope it covers. Cut the code along different lines from the last round: by flow if it went by file, or the other way round. The same cut finds the same things again and misses the same seams again.
 
+**If the first review was underpowered**, because it ran fewer passes than §3 asks, skipped the contract trace or ran no tests, this round does what it skipped, on the whole change, before scoring. Scoring only the fix delta leaves the build's own defects unseen for as many rounds as the loop runs.
+
 **1. Score every earlier finding at the new head**: *fixed*, *partial*, *not fixed*, or *regressed*.
 
 - Trace each fix end to end. "The cited line changed" doesn't count. Rebuild the original scenario and check that it no longer works.
 - A fix that closes the cited path but leaves a sibling path open is **partial**.
 - A regression test that fails at the old commit only because its imports or routes didn't exist yet was never red *for the bug*. That finding is unproven, so ask how the test was shown red.
+- **Revert each fix and run its test.** For every must-fix and should-fix scored *fixed*, undo the fix's lines in a scratch copy and run the test the fix names. One that stays green is a test gap, reported this round. Do it from the first re-review, not after several rounds have trusted "red before the fix".
 - Put the counts in a scorecard table by area (fixed / partial / not fixed / regressed). Name the not-fixed and partial items with their original IDs **and** titles.
 
 **2. Review what the fix round introduced.** Fix rounds go wrong in predictable ways. Check each:
 
+- **A fix that added a state, a wait or a branch.** Check every action against it in one pass: the same action again, Stop, delete, archive, quit each way, a restart, a read error, an unreadable file. Report every broken cell together. Found one cell per round, a single new wait took four rounds.
+- **A fix that changed a lifecycle.** A fix that changes reload, reset, merge, retry or the order of awaits re-opens the interaction pass for that lifecycle. Walk every guard, in-flight send, draft and analytics hook that runs during it before scoring the finding fixed.
 - **A fix that changed what a state means.** The fix changed when a field is written, what a state means, or who may read it. Grep every reader of that field and its accessors, and check each still holds. Fixes that change shared state are where the next round's findings come from: a payload trimmed of archived items that unarchive still needed, a refusal tightened until it blocks a valid retry, a settle moved earlier that now races the retry it used to follow.
 - **The same mechanism again.** Before writing a must-fix, check whether an earlier round already fixed one in the same mechanism (the same sync, the same gate, the same clock). If the branch keeps a finding ledger, `python3 scripts/quality_gates.py ledger <file>` lists them. A second must-fix there means the design has more states than anyone can hold, and one more patch adds another. Say so at the top of the report. Give the options: a simpler design with fewer states, or a control a person uses instead of the automatic rule. Name the decision the owner has to make.
 - **The same family again, at should-fix or worse.** A second should-fix or worse finding in one mechanism or rule changes what you ask for. Don't ask for one more case. Ask for the rule stated in one sentence, every site or cell from a grep or the input's axes, and a test generated from that list. Score the family as a whole next round, not the instance. `ledger` lists these as repeat families.
@@ -199,7 +212,7 @@ Before the checklists, walk each user flow the change touches from start to fini
 - **Command sequences.** Does a command still work after another command ran on the same version, for example skip then run?
 - **Gates.** Does every gate that closes have a path that reopens it?
 - **Inputs.** Are options and arguments honored, or accepted and ignored?
-- **Every exit of an action with many.** Stop, cancel and settle often leave through many paths: running, paused, held by a background process, waiting on an armed retry, mid-retry, a failed spawn, a boot-time swap. When you find a defect on one exit, list every exit in a table in the finding: path, file:line, what it records today, what it should record. The fix round fixes the table, not the row. Report one exit at a time and each round finds the next one.
+- **Every exit of an action with many.** Stop, cancel and settle often leave through many paths: running, paused, held by a background process, waiting on an armed retry, mid-retry, a failed spawn, a boot-time swap. When you find a defect on one exit, list every exit in a table in the finding: path, file:line, what it records today, what it should record. The fix round fixes the table, not the row. Report one exit at a time and each round finds the next one. Build the table from the contract and every caller, not from the code's branches: each result status of the response type, each HTTP error, a lost answer, an empty read, the offline or on-device path, a partial failure. A table read off the code misses exactly the branches the code lacks.
 - **Meeting points.** Walk the interaction pairings from §3's interaction passes, even on a small change: new entities and axes, new handlers of a shared input, late results, new holders of a limited resource.
 
 These are the feature's own bugs. No cross-cutting checklist owns them, and they are what the author most needs to hear.
@@ -252,83 +265,31 @@ Check each claim from §2 against the code at head.
 
 An unbacked claim about security, data, or the main output is a must-fix, or a blocker when the gap is large. A stale count or doc is a should-fix.
 
+The plan is a claim too, and it's larger than its task list. Walk every numbered rule, matrix cell and owner decision, the spec sections the ticket cites, and the product docs they cite. For each, find the code and the test. A cell with neither is a finding. Two docs that disagree about one case (one says refused, the other scheduled) are a finding as well, whichever one the code follows.
+
 ### Security & trust boundaries
 
-- **Injection / XSS / CSRF.**
-- **Tenant isolation.** Do operations on tenant-scoped resources apply the org, company or team filter? Can a user in one tenant read or affect another tenant's resources?
-- **Lookups scoped to the exact subject.** For example, `select … where parent_id = $1 limit 1`, with no key for the specific child and no `order by`, returns *some* row, like the author of *a* linked item rather than *this* one.
-- **Privilege granted for one item, applied to a batch.** Watch for an approval, a maintainer's command or an allowlist hit that gets stamped onto every item in a set.
-- **Approvals bound to what the approver saw.** That means the exact version (SHA, revision, etag), re-checked at execution, and invalidated by a later change. An edited or deleted approving event shouldn't re-fire the command.
-- **Untrusted parties.** Clients, workers, agents, webhook senders and PR authors must not do any of these:
-  - declare the facts used to validate them;
-  - move state to a terminal or privileged value;
-  - write where checked data is stored;
-  - have a marker in content they control treated as identity (check the actor, not the string).
-- **Authorization gaps.** Destructive operations need ownership checks. When a new privileged action is added, check that it's on the role allowlist.
-- **Pre-auth surface and fail-closed config.** Check payload, connection and handshake limits before authentication. Security settings must not be optional in production. Placeholder secrets (`CHANGE_ME`) must not be accepted. Compares must be constant-time. A kill switch must act as a ceiling and not be overridable from the runtime.
-- **Information disclosure.** Error bodies shouldn't leak stack traces or internal URLs. Secrets shouldn't appear in argv, URLs, logs or stored payloads. When the change brings a **new secret into an existing stream**, every existing consumer of that stream is in scope, including code outside the diff. One example is an OAuth code typed into a terminal whose output already feeds logs, watchdog excerpts and status lines. The author usually redacts the one sink they were looking at. Check that the redactor matches every shape the secret takes there: on the marker's line, on the next line, wrapped, or split.
-- **Atomicity.** Security-critical transitions (OAuth state consumption, lock claims) need to be atomic, not read-then-write.
-- **Timeouts and retry safety.** External calls need explicit timeouts. Non-idempotent operations retry only on connection-level errors.
-- **Multi-step flow completeness and orphaned state.** Every redirect destination needs a handler, and every temporary token needs a consumer. Early durable state must roll back when a later step fails.
-- **Source-of-truth verification.** Check auth against the provider, not proxies like cookie presence. Route protection should verify assurance level and membership.
-- **RLS / policy self-recursion.** A `USING` / `WITH CHECK` that queries the table it protects, directly or through a view, throws `42P17` at query time. Fix it with a `SECURITY DEFINER` helper. When a new query touches table T, scan T's *existing* policies too.
-- **Grants wider than the callers.** In Postgres a new function is executable by `PUBLIC` until revoked, and Supabase also grants `anon` and `authenticated` by default. A `SECURITY DEFINER` helper that clients can call directly lets any signed-in user run it with arguments of their choosing. Check each new function, scope and IAM action is granted only to the roles that call it directly. A helper called only from inside another `SECURITY DEFINER` function needs no client grant.
-
-Full checklist: `references/trust-boundaries.md`.
+Injection, tenant isolation, lookups scoped to the exact subject, batch privilege, approvals bound to a version, untrusted parties, authorization, fail-closed config, disclosure, atomicity, retry safety, multi-step flows, RLS recursion and grants wider than the callers. Read *Lead-ins* and the full checklist in `references/trust-boundaries.md`.
 
 ### Reliability & the real deployment shape
 
-Ask what happens with two instances, during a rolling deploy, on a crash between two steps, and during a dependency outage. Also ask what happens inside **one** process when other code runs during an `await` (see *Line by line* above):
-
-- **Ownership on broadcasts.** A broadcast (pub/sub, NOTIFY, an event) is handled by every instance. Does each one check that it owns the socket, lease or lock before acting?
-- **Module-level state treated as global truth.**
-- **Transactions.** Look for network or external calls inside a database transaction, and locks held across network latency. Another case is catching an error inside a transaction the database already aborted. Commit-then-rollback is the same problem.
-- **Supervision.** Background loops need supervision: no floating `void loop()`, overlapping `setInterval(async …)` runs need a single-flight guard, and an unguarded `JSON.parse` in an event listener can take the process down.
-- **Retries.** Every retry needs a cap, backoff with jitter, a dead state that alerts, and idempotent re-creation of external objects.
-- **Pools.** Watch for a connection held from a small pool while the code waits on another from the same pool.
-- **Cleanup parity.** Every path that ends a resource (complete, cancel, supersede, expire, crash) must clean up the same way.
-- **Serverless state.** Module state, in-memory queues or timers used for durable state are lost between invocations.
-
-Full checklist: `references/reliability.md`.
+Two instances, a rolling deploy, a crash between two steps, a dependency outage, and other code running during an `await`: broadcasts, module state, transactions, supervision, retries, pools, cleanup parity and serverless state. Read *Lead-ins* and the full checklist in `references/reliability.md`.
 
 ### Client apps and platform
 
-When the change runs on a device or in a browser, list the contexts it runs in (foreground, background, headless task, push handler, cold start from a link) and what state each has. Then check:
-
-- **OS rules on lifecycle calls.** A platform API called on background, boot, a headless task or wake that the platform refuses there. Android 12+ won't start a foreground service from the background. Cite the native source or platform docs.
-- **Permission states and shared dialogs.** Walk "allow once", undetermined with and without `canAskAgain`, and revoked-while-away against the app's own consent flags. Every screen using a shared gate calls its actions, and every dialog transition is handled.
-- **Sign-out and unreached paths.** New module-level caches are cleared on sign-out. Code behind a build flag, or device-only, has a test that simulates the platform's failure.
-
-Full checklist: `references/client-and-platform.md`.
+List the contexts the change runs in and what state each has, then check OS rules on lifecycle calls, permission states and shared dialogs, sign-out resets and paths no local run reaches. Read *Lead-ins* and the full checklist in `references/client-and-platform.md`.
 
 ### Performance
 
-- **In-memory aggregation.** Loading raw rows to compute totals, counts or groupings belongs in the data layer.
-- **Duplicate scans.** Several functions fetching the same slice independently.
-- **Partial vs. full period comparisons.** An in-progress period compared against a completed one.
-- **Sequential fan-out.** N awaited calls in a loop. Use bounded concurrency and hoist invariants.
-- **CPU-heavy synchronous work** on a latency-sensitive event loop.
+In-memory aggregation, duplicate scans, partial against full periods, sequential fan-out, and CPU-heavy work on a latency-sensitive loop. Read *Performance lead-ins* and the full checklist in `references/reliability.md`.
 
 ### Consistency
 
-- **Enum / constant alignment** across UI filters, dropdowns, backend writes and validators.
-- **Data-source consistency.** Two pages showing the same concept should use the same filters.
-- **Backend → frontend contract.** Pagination, sorting and filter metadata should actually be consumed.
-- **Redundant event paths.** One logical event shouldn't mutate twice, as when a server broadcast and an optimistic client update both run.
-- **Validation consistency** across sibling endpoints, and semantic correctness (hours 0–23).
-- **Single source of truth for business rules.** Client and server must enforce identical constraints.
-- **Mutual exclusion / co-dependency.** At least one of a group of optional fields must be required.
-- **Column-reference drift (schema ↔ code).** Grep the migrations for every column the code names. A missing one is a runtime `42703`. A new column that nothing reads is stranded.
+Enums and constants aligned across layers, the same filters for the same concept, contract metadata consumed, one mutation per event, validation and business rules matched between client and server, spec test names and import order, and columns that exist in a migration. Read *Consistency lead-ins* and the full checklist in `references/structure-and-wiring.md`.
 
 ### Structure
 
-- **The composition root stays wiring.** It shouldn't hold domain logic, raw SQL or module-level state.
-- **One writer per state.** When a transition table or state machine exists, every state write goes through it. Count the writers.
-- **The repo's size and layering limits.** Check file and function length budgets, import cycles, and duplicated helpers.
-- **No dependence on a library's private internals** without a recorded exit plan.
-- **No dark flags or placeholder jobs** dressed up as features.
-
-Full checklist: `references/structure-and-wiring.md`.
+The composition root stays wiring, one writer per state, the repo's size and layering limits, no reliance on a library's private internals, and no dark flags dressed up as features. Read *Structure lead-ins* and the full checklist in `references/structure-and-wiring.md`.
 
 ### Tests
 
@@ -355,30 +316,19 @@ Watch for these:
 
 Also check that every variant of a new union or kind passes through at least one test.
 
-When the change is reviewed *before* its tests exist by design (e.g. `implement`'s Phase 5), don't flag absent coverage. The caller will say so.
+**A guard table, every round.** "Well tested" and "the tests look sound" aren't verdicts until this table is in the report. List every guard the diff adds, with file:line: each filter or scope clause, order rule, size or encoding cut, strip before a strict schema, and fallback, failed or silent path. For each, name the test that would go red without it. For every tenant, project or owner scope filter, prove it: break it in a scratch copy and run the tests. Check the input is one the bug gets wrong (an ASCII string can't catch a cut by UTF-16 unit; a live row can't reach a deleted-row filter). A scope filter with no red test is a must-fix, and any other guard with none is a should-fix. A re-review rebuilds the table at the new head, including the guards the fix round didn't touch.
+
+When the change is reviewed *before* its tests exist by design (e.g. `implement`'s Phase 5), don't flag absent coverage. The caller will say so. Still write the guard table, marked *for the test writer*, so the tests get written against the guards and not only the headline cases.
 
 Full checklist: `references/test-quality.md`.
 
 ### Infra, deploy and runbooks
 
-When the diff touches IaC, CI/CD, deploy scripts or runbooks, check these:
-
-- **Ordering.** Is a resource applied before the artifact it runs exists?
-- **Silent rollbacks.** Does a managed service roll back config while IaC reports success?
-- **Permission semantics.** A missing list permission turns 404 into 403, so trace how the consumer reads each response.
-- **Positive controls.** Every alarm and metric needs proof that its signal exists. Otherwise an alarm set to "not breaching" sits green forever.
-- **Blast radius of shared roots and modules.**
-- **Targeted applies** where the repo requires them.
-- **Every runbook step names something that exists**, with a verification command.
-- **Cross-repo merge order.**
-
-Verify external facts live, with read-only queries, when you can. Examples: `gh api …`, a cloud CLI `describe`, checking that a branch is pushed or an environment exists.
-
-Full checklist: `references/infra-and-ops.md`.
+When the diff touches IaC, CI/CD, deploy scripts or runbooks: ordering, silent rollbacks, permission semantics, positive controls on alarms, blast radius of shared modules, targeted applies, runbook steps that name real things, cross-repo merge order, and external facts verified live. Read *Lead-ins* and the full checklist in `references/infra-and-ops.md`.
 
 ### Documentation and error handling
 
-Docs, comments, README trees and examples that the change made untrue need updating. Process docs (fix plans, investigation notes) should be self-contained. "Findings 1–N" with no titles can't be checked. Failures should be handled, not punted upward without context.
+Docs, comments, README trees and examples that the change made untrue need updating. Check each doc hunk at paragraph scope: read the whole paragraph the edit sits in at head, and test every sentence against the code. A half-rewritten paragraph is a should-fix. In the first round, also grep the repo, its docs and any cross-repo spec for what the change made true: the ticket id and its short names, deferral phrases ("until", "not yet", "waits on", "only", "cites nothing"), and prose lists of the old value set. List the hits. Process docs (fix plans, investigation notes) should be self-contained. "Findings 1–N" with no titles can't be checked. Failures should be handled, not punted upward without context.
 
 ### Blast radius (critical)
 
@@ -407,8 +357,9 @@ Severity follows **consequence**, not how dramatic the code looks.
 
 - **Prove reachability before must-fix.** A race or ordering finding is a must-fix only after you trace every guard that runs before the racy line (claims, locks, "is it already running" checks, start-time refusals) and show a production sequence that gets past all of them. If you can't, rate it should-fix and state the open question. A must-fix that turns out unreachable costs a whole fix round, and the fix may open a real race of its own.
 - **A defect is never a nit.** Nits are polish: naming, wording, style, a comment. If you can write a scenario where a user can reach the bug and sees the wrong dialog or screen, sees someone else's data, or loses work, it's a defect on a reachable path, and the table rates it (usually must-fix). Don't call it "optional". The urge to downgrade usually comes from a small diff or a finding found late, and neither changes what the user sees.
-- **Frequency decides the tier.** Ask how often each must-fix fires in the configuration the change will actually run in. "Every deploy" or "every request" moves it up to blocker. "Only if two unlikely things coincide" moves it down to should-fix.
+- **Frequency decides the tier.** Ask how often each must-fix fires in the configuration the change will actually run in. "Every deploy" or "every request" moves it up to blocker. "Only if two unlikely things coincide" moves it down to should-fix, unless it breaks a stated invariant (below).
 - **Re-check a long must-fix list.** If the list runs past about 15, reconsider each item. A long list hides the few that matter, and authors stop trusting the tiers.
+- **A broken invariant is never rare enough.** A finding that breaks a rule the repo or the plan states ("one agent per conversation", "unknown means keep retrying") is at least must-fix, however unlikely the trigger. Rarity sets the order of work, not the tier. The same holds for a departure from the written spec: it's a must-fix until the owner's ruling is recorded where the next reviewer can read it. Don't recommend keeping it because a sibling does the same; raise the sibling as its own question.
 - **When the tier depends on a fact you don't have**, such as the instance count or whether a flag ships on, rate it for the likely answer, say so, and ask the question.
 
 **A question the code can answer isn't a question.** If reading the repo, or a dependency's source at its pinned version, would settle it (what a library flag does, a default's value, whether a path is reachable), read it, then write the finding or drop the question. A real defect parked as a question rarely gets fixed.
@@ -419,7 +370,7 @@ Put questions only the author can answer in their own numbered **Questions** lis
 
 Give each finding an ID by severity: `B1`, `M1`, `S1`, `N1`. IDs let a fix round and a re-review refer to findings exactly. Anywhere outside the review, cite the ID **and** the title together, never a bare number. If the codebase or its spec already uses IDs of the same shape (trigger `M1`, acceptance `S2`), prefix yours with `R-`, as in `R-M1`, so nobody confuses a finding with a spec item.
 
-**Every finding above nit lists the siblings you checked.** A *Siblings checked* line names each other path that writes or reads the same value, or reaches the same action, marked ✔ handled, ✘ same bug, or n/a. ✘ siblings belong to this finding: same mechanism, same fix, listed so the fix covers all of them. A finding without the line gets fixed at the one site it names, and the next round finds the rest: a value fixed on tasks, then on profiles a round later, then on the launch form a round after that.
+**Every finding above nit lists the siblings you checked.** A *Siblings checked* line names each other path that writes or reads the same value, or reaches the same action, marked ✔ handled, ✘ same bug, or n/a. When the code has several kinds or modes of the same thing (agent kinds, host modes, platforms, client types), and a boot path beside the live one, the siblings are every kind × mode × path, not only the one next to the cited site. ✘ siblings belong to this finding: same mechanism, same fix, listed so the fix covers all of them. A finding without the line gets fixed at the one site it names, and the next round finds the rest: a value fixed on tasks, then on profiles a round later, then on the launch form a round after that.
 
 **A fix you prescribe is a design, and it gets built as written.** The finding is the rule that has to hold ("never print an order on the wrong stock") and the scenario that breaks it. A mechanism is optional, and it's marked *untested* unless you ran it. Before you suggest one, answer these, and if you can't, give only the rule:
 
@@ -429,6 +380,7 @@ Give each finding an ID by severity: `B1`, `M1`, `S1`, `N1`. IDs let a fix round
 - Where does the text or data it moves end up, and who can see it there?
 - What does it do with the smallest input, the largest, and one that fails every time?
 - If it turns an existing helper into a gate ("abort unless the parsed status line says READY"), which inputs do that helper and the steps feeding it get wrong, and what do yes, no and can't-tell each do?
+- If it moves where something attaches (the last row, the latest draft, the current card), which states can that target be in (still streaming, hidden behind another card, mid-reload), and what does the fix do in each?
 
 A mechanism prescribed without this gets built exactly as asked, breaks something next to it, and costs another round.
 
@@ -453,47 +405,11 @@ concrete change, marked "ran it: …" or "untested".>
 
 When a should-fix list runs long, group it by area (Security / Reliability / Tests / Structure & docs) and keep each item to one or two sentences plus anchors. Nits are one line each.
 
-**A shortened review keeps what the fixer needs.** Often the fixer sees only a handoff block, a ticket or a PR comment. Every finding in it, nits included, keeps its file:line, the rule that has to hold, and the exact text or behavior that's wrong. "The comment on `parseRow`" can't be fixed by someone who can't see which sentence you meant. Planned work that's missing is listed as not done, with who picks it up.
+**A shortened review keeps what the fixer needs.** Often the fixer sees only a handoff block, a ticket or a PR comment. Every finding in it, nits included, keeps its ID, its file:line, the rule that has to hold, and the exact text or behavior that's wrong. "The comment on `parseRow`" can't be fixed by someone who can't see which sentence you meant. Planned work that's missing is listed as not done, with who picks it up. "Listed in the report" means lost: the fixer sees only the handoff.
 
 ### Examples
 
-```markdown
-**B1. The export permission check reads the owner of any document in the folder, not the one being exported.**
-`src/exports/authorize.ts:31-36`, `src/folders/attach.ts:88`
-
-`select owner_id from documents where folder_id = $1 limit 1` has no filter on the
-document being exported and no ordering, and any member can attach a document to a
-shared folder. The export then runs with whichever owner the database returns first.
-
-Scenario: a guest attaches their own document to a folder an admin owns; the admin
-exports the folder; the guest's document is exported under the admin's permissions,
-including fields the guest's role must never see.
-
-Siblings checked: `print.ts:44` ✘ same lookup; `share.ts:70` ✔ filters by document id;
-bulk export ✘ calls the same `authorize()`.
-
-Fix: filter the lookup by the document under export, and make folder-wide actions
-check each document's own permissions instead of inheriting the caller's. Add a test
-where one folder holds documents from two owners with different roles.
-```
-
-```markdown
-**M2. A whole batch of outbound webhook calls happens inside one database transaction.**
-`src/notify/dispatch.ts:40-112`
-
-Each row's HTTP call runs while the batch transaction holds row locks. Any later
-error rolls back every `sent` mark, so the next tick re-sends them. Locks are held
-across network latency, which blocks every other writer to those rows.
-
-Scenario: the fourth row hits a lock timeout after the first three webhooks were
-delivered; rollback; the next tick delivers those three again.
-
-Siblings checked: `retry-dispatch.ts:22` ✘ same batch transaction; `digest.ts` n/a,
-no external call.
-
-Fix: one short transaction per row (claim → commit → call → record), stop at the
-first failure within a sequence, and add a max-attempts dead state.
-```
+Two worked findings, a blocker and a must-fix, are in `references/finding-examples.md`. Read them before writing the first finding of a review.
 
 ## 8. Workflow
 
@@ -511,8 +427,9 @@ Track progress with this checklist in your working notes, never in the report. T
 Review progress:
 - [ ] Target identified and pinned (head SHA, base SHA)
 - [ ] Intent, contract (spec/plan location), repo rules, and claims gathered
-- [ ] Gates run (wiring, hygiene); every lead confirmed or dropped
-- [ ] Earlier review scored (re-reviews only)
+- [ ] Gates run (wiring, hygiene); every lead confirmed or dropped, none passed on unconfirmed
+- [ ] First review of a feature: contract trace, a correctness pass besides mine, the suite run at head (or the implementer's log for it)
+- [ ] Earlier review scored (re-reviews only), each fix reverted and its test run; what an underpowered first review skipped done now
 - [ ] Correctness passes ≥ changed logic lines ÷ 1,500, counted before briefing (… lines → … passes)
 - [ ] Interaction pass per meeting point, each started from a grep with its count (entities: …; axes: …; shared inputs: …; late results: …; limited resources: …), or none
 - [ ] All changed files reviewed (dimension passes: …; correctness passes: …)
@@ -521,7 +438,9 @@ Review progress:
 - [ ] Claims audited against the code at head
 - [ ] Security & trust boundaries swept
 - [ ] Reliability swept (instances, transactions, retries, loops, cleanup parity)
-- [ ] Tests checked for whether they can fail
+- [ ] Tests checked for whether they can fail; guard table written, every scope filter broken and shown red
+- [ ] Every numbered rule, matrix cell, owner decision and cited spec or product-doc item traced to code and test
+- [ ] Doc hunks read at paragraph scope; first round: ticket id, deferral phrases and old value lists grepped
 - [ ] Client & platform checks (if app screens, permissions, background work or deep links are in the diff)
 - [ ] Infra/runbook checks (if in the diff)
 - [ ] Blast radius traced

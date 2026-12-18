@@ -26,8 +26,10 @@ Fails (exit 1) when any skill has:
     credential handling, or an unverifiable dependency;
   - any other risk scored 600 or more (the scanner's High band);
   - a scan error, so a scan that didn't run never reads as clean.
-Every other risk is a warning: printed, annotated, and listed in the step
-summary, without failing the run. Exit 2 means the scan couldn't run at all
+A medium risk (score 300 to 599) is a warning: printed, annotated on the pull
+request, and listed in the step summary, without failing the run. A low risk
+(under 300) passes on skills.sh, so it is printed and listed in the step summary
+as a note, with no annotation. Exit 2 means the scan couldn't run at all
 (no SNYK_TOKEN, scanner missing, unreadable output).
 
 Snyk's free-tier daily usage limit also fails the run, with a NOT SCANNED
@@ -59,6 +61,7 @@ BLOCKING_RISKS = {
     "unverifiable_dependencies",
 }
 HIGH_SCORE = 600  # the scanner's High band; Critical is 1000
+MEDIUM_SCORE = 300  # below this a risk is Low: listed, never annotated
 LABELS = {
     "prompt_injection_skill_instructions": "Prompt injection",
     "suspicious_download_url": "Suspicious download URL",
@@ -177,24 +180,27 @@ def judge(data):
                 line = start.get("line")
                 finding = (where, line, f"{name}: {LABELS.get(risk, risk)} ({band(score)}, score {score}). "
                                         f"{(info.get('evidence') or '').strip()}")
-                (failures if blocking else warnings).append(finding)
-                rows.append((name, "FAIL" if blocking else "warn", LABELS.get(risk, risk), score,
+                (failures if blocking else warnings).append(finding + (score,))
+                rows.append((name, "FAIL" if blocking else "warn" if score >= MEDIUM_SCORE else "note", LABELS.get(risk, risk), score,
                              f"{where}:{line}" if line else where))
     return rows, failures, warnings, errors, skipped
 
 
 def report(rows, failures, warnings, errors, skipped=()):
-    for level, items in (("error", errors), ("error", failures), ("error", skipped), ("warning", warnings)):
-        for where, line, msg in items:
+    notes = [w for w in warnings if len(w) > 3 and w[3] < MEDIUM_SCORE]
+    warnings = [w for w in warnings if w not in notes]
+    for level, items in (("error", errors), ("error", failures), ("error", skipped), ("warning", warnings),
+                         ("note", notes)):
+        for where, line, msg, *_ in items:
             print(f"{level.upper():7} {where}{':' + str(line) if line else ''}  {msg}")
-            if IN_ACTIONS:
+            if IN_ACTIONS and level != "note":
                 loc = f"file={where}" + (f",line={line}" if line else "") if (ROOT / where).is_file() else ""
                 print(f"::{level}{' ' + loc if loc else ''}::{gh_escape(msg)}")
     scanned = any(r[1] != "not scanned" for r in rows)
     verdict = ("FAIL" if failures or errors else "NOT SCANNED" if skipped and not scanned
                else "PARTLY SCANNED" if skipped else "WARN" if warnings else "PASS")
     print(f"\nSnyk Agent Scan: {verdict} — {len(failures)} blocking, {len(warnings)} warning(s), "
-          f"{len(errors)} scan error(s), {len(skipped)} not scanned (daily limit)")
+          f"{len(errors)} scan error(s), {len(skipped)} not scanned (daily limit), {len(notes)} low-risk note(s)")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
@@ -205,17 +211,18 @@ def report(rows, failures, warnings, errors, skipped=()):
                 f.write(f"> [!CAUTION]\n> {QUOTA_NOTE}\n\n")
             if rows:
                 f.write("| Skill | Result | Risk | Score | Where |\n| --- | --- | --- | --- | --- |\n")
-                order = {"ERROR": 0, "FAIL": 1, "warn": 2, "not scanned": 3, "pass": 4}
-                for r in sorted(rows, key=lambda r: (order.get(r[1], 4), r[0])):
+                order = {"ERROR": 0, "FAIL": 1, "warn": 2, "note": 3, "not scanned": 4, "pass": 5}
+                for r in sorted(rows, key=lambda r: (order.get(r[1], 5), r[0])):
                     f.write("| " + " | ".join(str(c) for c in r) + " |\n")
-            for where, _, msg in errors:
+            for where, _, msg, *_ in errors:
                 f.write(f"\n- Scan error in `{where}`: {msg}")
             # Snyk's explanation for every finding, blocking first, so a WARN is as
             # readable here as a FAIL without opening the log.
-            for title, items in (("Blocking findings", failures), ("Warnings", warnings)):
+            for title, items in (("Blocking findings", failures), ("Warnings", warnings),
+                                 ("Low-risk notes (not annotated; skills.sh passes these)", notes)):
                 if items:
                     f.write(f"\n### {title}\n\n")
-                    for where, line, msg in items:
+                    for where, line, msg, *_ in items:
                         loc = f"{where}:{line}" if line else where
                         f.write(f"- `{loc}`: {' '.join(msg.split())}\n")
             f.write("\n")
