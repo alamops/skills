@@ -90,15 +90,13 @@ python3 scripts/quality_gates.py hygiene --repo <repo> --base <base-sha> --head 
 
 Every hit is a **lead, not a finding**. Confirm it against the code, then report it in your own words with a scenario, or drop it. Never pass an unconfirmed lead to the fixer as work: a list of a dozen "unwired exports" that turn out to be false costs a fix round. Hand the output to every pass below. If Python isn't available, run the same searches by hand.
 
-**Small change.** One pass, yourself, through every dimension in §5, including the interaction walk below when the change has a meeting point. Open the reference file of each dimension the diff touches. §5 only has the lead-ins.
+**Size the first review of a feature by its size and its risk.** The first round is where the build's own defects are cheapest to find, so every tier runs the contract trace and the suite. What scales is how many agents read the code. Count the changed logic lines (tests, fixtures, docs and generated files left out), pick the tier before you brief anyone, and write it and why in the header. **Small** is under about 300 logic lines in one subsystem, touching no trust-sensitive surface (auth, permissions, tenant scope, money, secrets), data migration or concurrency (background jobs, locks, retries, several instances): one pass, yourself, through every dimension in §5, including the interaction walk below when the change has a meeting point, plus the contract trace and the suite, and no extra agents. Open the reference file of each dimension the diff touches; §5 only has the lead-ins. **Medium** is any other change below the *Large change* bar: the full first review below. **Large**, as that section defines it, adds its passes on top. A later round that finds a defect a small-tier review could have seen says so in its header, as a first-review miss, and lifts the rest of the change to medium.
 
-**The first review of a feature runs at full power, whatever its size.** The first round is where the build's own defects are cheapest to find, and every one it misses costs a later round. So, even under 1,500 lines:
+The full first review, for medium and large changes:
 
 - **A contract-trace pass.** Quote each requirement from the ticket, the spec sections it cites, the product docs those cite, and every numbered rule, matrix cell and owner decision in the plan. Mark each met (file:line and the test that pins it) or not. A requirement with neither is a finding. Checking the plan task by task misses everything that sits outside the tasks.
 - **At least one correctness pass besides your own read**, and an interaction pass per meeting point.
-- **The suite, run.** Read the implementer's full log for the reviewed head when one exists, such as the plan's barrier log, whose rows carry a hash of the tree. Run yourself only the test scripts the repo defines that no log at that exact head covers. Running the same suite a second time on the same tree finds nothing new. A red test is a finding until it's shown to fail at the base too. A first review that ran nothing leaves the failures that were already there for the second.
-
-A later round that finds a defect the first one could have seen says so in its header, as a first-review miss.
+- **The suite, run** (every tier). Read the implementer's full log for the reviewed head when one exists, such as the plan's barrier log, whose rows carry a hash of the tree. Run yourself only the test scripts the repo defines that no log at that exact head covers. Running the same suite a second time on the same tree finds nothing new. A red test is a finding until it's shown to fail at the base too. A first review that ran nothing leaves the failures that were already there for the second.
 
 **Large change.** Roughly more than 1,500 changed lines, several subsystems, a trust-sensitive surface, or infrastructure. Run parallel agents, spawned in one message, each reading the same pinned worktree. On Claude Code, use `general-purpose` agents briefed to be strictly read-only. A search-only agent type is built to locate code, not to audit it, so it misses what this needs. There are three kinds of pass. Every large review needs the first two, and the third whenever the change has a meeting point (defined below):
 
@@ -430,7 +428,7 @@ Review progress:
 - [ ] Target identified and pinned (head SHA, base SHA)
 - [ ] Intent, contract (spec/plan location), repo rules, and claims gathered
 - [ ] Gates run (wiring, hygiene); every lead confirmed or dropped, none passed on unconfirmed
-- [ ] First review of a feature: contract trace, a correctness pass besides mine, the suite run at head (or the implementer's log for it)
+- [ ] First review of a feature: tier picked (small / medium / large, and why); contract trace; the suite run at head (or the implementer's log for it); medium and up: a correctness pass besides mine
 - [ ] Earlier review scored (re-reviews only), each fix's red proof checked and reverted where it's missing or weak; what an underpowered first review skipped done now
 - [ ] Correctness passes ≥ changed logic lines not already read by a wave or slice review ÷ 1,500, counted before briefing (… lines → … passes); a re-review counts the fix delta only, unless §4 calls for a full one
 - [ ] Interaction pass per meeting point, each started from a grep with its count (entities: …; axes: …; shared inputs: …; late results: …; limited resources: …), or none
