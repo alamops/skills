@@ -85,6 +85,79 @@ def section(output, header):
     return "\n".join(lines)
 
 
+FACTS_PLAN = """# Plan: card payments
+
+## 2. Context & constraints
+
+- F1: the payment SDK retries a timed-out charge once by itself (`sdk/charge.js:41`)
+- **F2**: the SDK's error event always carries the original error object
+- `src/pay.ts:10` is where charges start (an anchor, not a fact)
+
+## 10. Self-check
+
+| Item | Walked through | Found -> changed |
+| --- | --- | --- |
+| F2 | the error handler, offline | the handler reads `event.error`: ok |
+| F1 | | |
+| Acceptance 1 | charge flow | ok |
+
+```
+| F1 | inside a code fence, so it doesn't count | ok |
+```
+"""
+
+
+def facts_and_deferral(failures):
+    """ledger --only fact wants a walked section 10 row for every numbered section 2 fact; a wave whose
+    review was deferred can't have a later wave built on it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        plan = os.path.join(tmp, "plan.md")
+        with open(plan, "w") as fh:
+            fh.write(FACTS_PLAN)
+        g = run([sys.executable, SCRIPT, "ledger", "--only", "fact", plan])
+        if g.returncode != 1 or "F1: no section 10 row" not in g.stdout or "F2:" in g.stdout:
+            failures.append("ledger --only fact should flag F1 only:\n" + g.stdout)
+        with open(plan, "w") as fh:
+            fh.write(FACTS_PLAN.replace("| F1 | | |", "| F1 | the retry path | 2 charges, the plan says 1: fixed in T2 |"))
+        g = run([sys.executable, SCRIPT, "ledger", "--only", "fact", plan])
+        if g.returncode != 0 or "2 fact" not in g.stdout:
+            failures.append("ledger --only fact with every fact walked exit %d:\n%s" % (g.returncode, g.stdout))
+        with open(plan, "w") as fh:
+            fh.write("# Plan\n\n## 2. Context\n\n- the SDK retries once\n\n## 10. Self-check\n")
+        if run([sys.executable, SCRIPT, "ledger", "--only", "fact", plan]).returncode != 1:
+            failures.append("ledger --only fact passed a plan that numbers no facts")
+        with open(plan, "w") as fh:
+            fh.write("# Plan\n\n## 2. Context\n\nFacts: none\n\n## 10. Self-check\n")
+        if run([sys.executable, SCRIPT, "ledger", "--only", "fact", plan]).returncode != 0:
+            failures.append("ledger --only fact refused a plan that says 'Facts: none'")
+
+        repo = os.path.join(tmp, "shop")
+        os.makedirs(os.path.join(repo, "docs", "plans"))
+        env = dict(os.environ, GIT_AUTHOR_NAME="fixture", GIT_AUTHOR_EMAIL="f@example.com",
+                   GIT_COMMITTER_NAME="fixture", GIT_COMMITTER_EMAIL="f@example.com")
+        run(["git", "init", "-q", "-b", "main"], cwd=repo)
+        with open(os.path.join(repo, "a.ts"), "w") as fh:
+            fh.write("export {}\n")
+        run(["git", "add", "-A"], cwd=repo, env=env)
+        run(["git", "commit", "-q", "-m", "base"], cwd=repo, env=env)
+        base = run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+        plan = os.path.join(repo, "docs", "plans", "p.md")
+        with open(plan, "w") as fh:
+            fh.write("# Plan\n\n| Field | Value |\n| --- | --- |\n| Base SHA | `%s` |\n\n## 6. Waves\n\n"
+                     "| Wave | Tasks | Barrier command | Checkpoint |\n| --- | --- | --- | --- |\n"
+                     "| 1 | T1 | `true` | - |\n| 2 | T2 | `true` | - |\n" % base)
+        for wave in ("1", "2"):
+            with open(os.path.join(repo, "w%s.ts" % wave), "w") as fh:
+                fh.write("export const w = %s\n" % wave)
+            run([sys.executable, SCRIPT, "barrier", "--plan", plan, "--wave", wave,
+                 "--reviewed-by", "deferred: the code review that follows", "--", "true"], cwd=repo)
+            run(["git", "add", "-A"], cwd=repo, env=env)
+            run(["git", "commit", "-q", "-m", "wave %s: part %s" % (wave, wave)], cwd=repo, env=env)
+        g = run([sys.executable, SCRIPT, "ledger", "--only", "barrier", plan], cwd=repo)
+        if "wave 1: its review was deferred, but wave 2 was built on it" not in g.stdout or "wave 2:" in g.stdout:
+            failures.append("ledger should flag wave 1's deferred review, and not the last wave's:\n" + g.stdout)
+
+
 def barrier_and_brief(failures):
     """barrier records runs and meets a wave only on the tree it ran on; ledger checks wave commits
     against the log; brief checks a brief against the plan's task row and section 7."""
@@ -446,6 +519,8 @@ def main():
         if r.returncode != 1 or want not in r.stdout:
             failures.append("suite (%s report) exit %d, expected 1 and %r:\n%s" % (label, r.returncode, want, r.stdout + r.stderr))
 
+    facts_and_deferral(failures)
+
     ledgers = os.path.join(HERE, "ledgers")
     g = run([sys.executable, SCRIPT, "ledger", os.path.join(ledgers, "open.md"), "--repo", ledgers])
     for line in LEDGER_MUST:
@@ -469,7 +544,7 @@ def main():
         return 1
     print("ok: %d wiring, %d hygiene, 3 worktree/--paths, 10 suite, %d ledger, %d barrier and brief expectations hold"
           % (len(WIRING_MUST) + len(WIRING_MUST_NOT), len(HYGIENE_MUST) + len(HYGIENE_MUST_NOT),
-             len(LEDGER_MUST) + len(LEDGER_MUST_NOT) + 3, gate_checks))
+             len(LEDGER_MUST) + len(LEDGER_MUST_NOT) + 8, gate_checks))
     return 0
 
 
