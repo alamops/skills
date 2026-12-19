@@ -174,7 +174,7 @@ When an earlier review exists, the re-review has two jobs, in this order. The ea
 - Trace each fix end to end. "The cited line changed" doesn't count. Rebuild the original scenario and check that it no longer works.
 - A fix that closes the cited path but leaves a sibling path open is **partial**.
 - A regression test that fails at the old commit only because its imports or routes didn't exist yet was never red *for the bug*. That finding is unproven, so ask how the test was shown red.
-- **Check that each fix's test was red for the bug.** For every must-fix and should-fix scored *fixed*, read the proof the fixer recorded: the finding ledger's *Proof* cell, with the test's name and its red output at the commit you reviewed. Accept it when the output fails on the test's assertion and describes the bug. Revert the fix in a scratch copy and run the test yourself when the proof is missing, fails only on an import or a missing route, or the test changed after the red run. Do it from the first re-review, not after several rounds have trusted "red before the fix". A test that stays green with the fix reverted is a test gap, reported this round.
+- **Check that each fix's test was red for the bug.** For every must-fix and should-fix scored *fixed*, read the proof the fixer recorded: the finding ledger's *Proof* cell, with the test's name and its red output at the commit you reviewed. Accept it when the output fails on the test's assertion and describes the bug. Revert the fix in a scratch copy and run the test yourself when the proof is missing, fails only on an import or a missing route, or the test changed after the red run. Do it from the first re-review, not after several rounds have trusted "red before the fix". A test that stays green with the fix reverted is a test gap, reported this round. For a new or changed test that starts a process or server, writes or deletes files, or depends on timers, check the fixer ran it 25 times alone and recorded "0 of 25", or run it yourself (a minute for one file): a few green runs miss a 1-in-9 flake more often than not.
 - Put the counts in a scorecard table by area (fixed / partial / not fixed / regressed). Name the not-fixed and partial items with their original IDs **and** titles.
 
 **2. Review what the fix round introduced.** Fix rounds go wrong in predictable ways. Check each:
@@ -194,6 +194,7 @@ When an earlier review exists, the re-review has two jobs, in this order. The ea
 - **Code moved, not fixed.** A god file was split into files that hold the same oversized functions. Optional config parameters with a silent fallback to defaults reopen the hardcoded-config bug class the review closed.
 - **One transition fixed, the rest unchecked.** The finding touched a dialog, gate or flow, and the fix changed one transition. List every transition of that element (open, each action, closing by itself because the state behind it changed, back from Settings, remount) and check each at the new head. The fix changed the state the other transitions run in.
 - **A fix tested somewhere else.** The bug was in a screen, and the regression test drives only the shared hook the fix changed. Or the fix added wiring, such as a reset registered on sign-out, and no test goes through the entry point that triggers it. Score that finding *partial* until a test drives the place the bug lived.
+- **A finding the fix round didn't cause.** Check each new finding against the first reviewed head. If the code was already there, label it *first-review miss* and name the check that should have caught it, so the weak step is visible.
 - **Docs and status describing an earlier head.** The PR body, reports, plan status, counts or commit map describe an earlier head, or disagree with each other.
 
 The scorecard goes first in the report, followed by the new findings.
@@ -262,6 +263,7 @@ Check each claim from §2 against the code at head.
 - "Every metric has an emitter": grep it.
 - A commit message describing a small fix on a diff that touches dozens of files.
 - A security or architecture doc that says a route "only acts on the live dialog" or "always checks X": check the guarantee on every branch of that handler, reject and cancel included, not just the main one.
+- A sentence in the code, docs or plan that says only, always, never, every or all about a system outside the repo (hosting rules, a library's behavior, CI): quote the source line beside it. When any command you ran this review printed that source, compare the two now. A mismatch that was already on your screen is the cheapest finding of the review.
 
 An unbacked claim about security, data, or the main output is a must-fix, or a blocker when the gap is large. A stale count or doc is a should-fix.
 
@@ -316,7 +318,7 @@ Watch for these:
 
 Also check that every variant of a new union or kind passes through at least one test.
 
-**A guard table, every round.** "Well tested" and "the tests look sound" aren't verdicts until this table is in the report. List every guard the diff adds, with file:line: each filter or scope clause, order rule, size or encoding cut, strip before a strict schema, and fallback, failed or silent path. For each, name the test that would go red without it. For every tenant, project or owner scope filter, prove it: break it in a scratch copy and run the tests. Check the input is one the bug gets wrong (an ASCII string can't catch a cut by UTF-16 unit; a live row can't reach a deleted-row filter). A scope filter with no red test is a must-fix, and any other guard with none is a should-fix. A re-review rebuilds the table at the new head, including the guards the fix round didn't touch.
+**A guard table, every round.** "Well tested" and "the tests look sound" aren't verdicts until this table is in the report. List every guard the diff adds, with file:line: each filter or scope clause, order rule, size or encoding cut, strip before a strict schema, and fallback, failed or silent path. For each, name the test that would go red without it. Break the smallest piece: each condition, each half of an `&&` or `||`, each option key, and the line that connects the code (a plugin list, route table or entry file). Swapping a whole validator for a plain type proves the validator, not its options. For every tenant, project or owner scope filter, prove it: break it in a scratch copy and run the tests. Check the input is one the bug gets wrong (an ASCII string can't catch a cut by UTF-16 unit; a live row can't reach a deleted-row filter). A scope filter with no red test is a must-fix, and any other guard with none is a should-fix. A re-review rebuilds the table at the new head, including the guards the fix round didn't touch.
 
 When the change is reviewed *before* its tests exist by design (e.g. `implement`'s Phase 5), don't flag absent coverage. The caller will say so. Still write the guard table, marked *for the test writer*, so the tests get written against the guards and not only the headline cases.
 
@@ -370,7 +372,7 @@ Put questions only the author can answer in their own numbered **Questions** lis
 
 Give each finding an ID by severity: `B1`, `M1`, `S1`, `N1`. IDs let a fix round and a re-review refer to findings exactly. Anywhere outside the review, cite the ID **and** the title together, never a bare number. If the codebase or its spec already uses IDs of the same shape (trigger `M1`, acceptance `S2`), prefix yours with `R-`, as in `R-M1`, so nobody confuses a finding with a spec item.
 
-**Every finding above nit lists the siblings you checked.** A *Siblings checked* line names each other path that writes or reads the same value, or reaches the same action, marked ✔ handled, ✘ same bug, or n/a. When the code has several kinds or modes of the same thing (agent kinds, host modes, platforms, client types), and a boot path beside the live one, the siblings are every kind × mode × path, not only the one next to the cited site. ✘ siblings belong to this finding: same mechanism, same fix, listed so the fix covers all of them. A finding without the line gets fixed at the one site it names, and the next round finds the rest: a value fixed on tasks, then on profiles a round later, then on the launch form a round after that.
+**Every finding above nit lists the siblings you checked.** A *Siblings checked* line names each other path that writes or reads the same value, or reaches the same action, marked ✔ handled, ✘ same bug, or n/a. When the code has several kinds or modes of the same thing (agent kinds, host modes, platforms, client types), and a boot path beside the live one, the siblings are every kind × mode × path, not only the one next to the cited site. Name the axes before the values: for a match on text, the wording each supported browser, runtime or version produces; for a file pattern, every name form the repo's tools accept; for a failing load or call, every way the app starts it; for a workflow or config file, every other file of the same kind. ✘ siblings belong to this finding: same mechanism, same fix, listed so the fix covers all of them. A finding without the line gets fixed at the one site it names, and the next round finds the rest: a value fixed on tasks, then on profiles a round later, then on the launch form a round after that.
 
 **A fix you prescribe is a design, and it gets built as written.** The finding is the rule that has to hold ("never print an order on the wrong stock") and the scenario that breaks it. A mechanism is optional, and it's marked *untested* unless you ran it. Before you suggest one, answer these, and if you can't, give only the rule:
 
@@ -382,7 +384,7 @@ Give each finding an ID by severity: `B1`, `M1`, `S1`, `N1`. IDs let a fix round
 - If it turns an existing helper into a gate ("abort unless the parsed status line says READY"), which inputs do that helper and the steps feeding it get wrong, and what do yes, no and can't-tell each do?
 - If it moves where something attaches (the last row, the latest draft, the current card), which states can that target be in (still streaming, hidden behind another card, mid-reload), and what does the fix do in each?
 
-A mechanism prescribed without this gets built exactly as asked, breaks something next to it, and costs another round.
+A retry, a wait, a longer timeout or a caught error hides a cause instead of removing it: name the cause, or give only the rule. A mechanism prescribed without this gets built exactly as asked, breaks something next to it, and costs another round.
 
 **One defect per ID.** Each finding names one mechanism with one fix. The exception is a single table finding that lists unwired items or unbacked claims of the same kind. Three defects bundled under one ID become one fix-round task that gets one-third done and marked fixed.
 
@@ -405,7 +407,7 @@ concrete change, marked "ran it: …" or "untested".>
 
 When a should-fix list runs long, group it by area (Security / Reliability / Tests / Structure & docs) and keep each item to one or two sentences plus anchors. Nits are one line each.
 
-**A shortened review keeps what the fixer needs.** Often the fixer sees only a handoff block, a ticket or a PR comment. Every finding in it, nits included, keeps its ID, its file:line, the rule that has to hold, and the exact text or behavior that's wrong. "The comment on `parseRow`" can't be fixed by someone who can't see which sentence you meant. Planned work that's missing is listed as not done, with who picks it up. "Listed in the report" means lost: the fixer sees only the handoff.
+**A shortened review keeps what the fixer needs.** Often the fixer sees only a handoff block, a ticket or a PR comment. Every finding in it, nits included, keeps its ID, its file:line, the rule that has to hold, and the exact text or behavior that's wrong. "The comment on `parseRow`" can't be fixed by someone who can't see which sentence you meant. Planned work that's missing is listed as not done, with who picks it up. "Listed in the report" means lost: the fixer sees only the handoff. So before writing it, count the ✘ rows in every table of the report (guards, claims, siblings, the contract trace). Each one is a finding with an ID in the handoff, and the handoff says "✘ rows: 5, in the handoff: 5". "Low risk" lowers the severity. It never drops the row.
 
 ### Examples
 
@@ -438,13 +440,13 @@ Review progress:
 - [ ] Claims audited against the code at head
 - [ ] Security & trust boundaries swept
 - [ ] Reliability swept (instances, transactions, retries, loops, cleanup parity)
-- [ ] Tests checked for whether they can fail; guard table written, every scope filter broken and shown red
+- [ ] Tests checked for whether they can fail; guard table written from the smallest pieces, every scope filter broken and shown red
 - [ ] Every numbered rule, matrix cell, owner decision and cited spec or product-doc item traced to code and test
 - [ ] Doc hunks read at paragraph scope; first round: ticket id, deferral phrases and old value lists grepped
 - [ ] Client & platform checks (if app screens, permissions, background work or deep links are in the diff)
 - [ ] Infra/runbook checks (if in the diff)
 - [ ] Blast radius traced
-- [ ] Every finding above nit has its *Siblings checked* line; every many-exit finding has its exit table
+- [ ] Every finding above nit has its *Siblings checked* line (axes named); every many-exit finding has its exit table; every ✘ row of every table is in the handoff, with the count line
 - [ ] Every blocker / must-fix re-verified by hand; every race or ordering must-fix traced past each guard before it
 - [ ] Every sync, queue, budget or clock in the diff run forward, or listed as not simulated
 - [ ] Every prescribed mechanism: the questions answered and marked run or untested, or only the rule given

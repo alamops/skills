@@ -695,6 +695,49 @@ def missing_citations(repo, text):
     return out
 
 
+FACT_ID = re.compile(r"^[-*|]\s*[*_`\[]*(F\d+)\b")
+
+
+def fact_checks(path):
+    """(number of facts, [open rows]): each F-numbered fact in section 2 needs a section 10 row that names it
+    and says what walking it found. Plans that number no facts aren't checked."""
+    facts, walked, sec, fence = [], set(), "", False
+    with open(path, errors="replace") as fh:
+        for ln, line in enumerate(fh, 1):
+            if line.lstrip().startswith("```"):
+                fence = not fence
+                continue
+            if fence:
+                continue
+            if line.startswith("## "):
+                m = re.match(r"^##\s+(\d+)[.\s]", line)
+                sec = m.group(1) if m else ""
+                continue
+            if sec == "2":
+                m = FACT_ID.match(line.strip())
+                if m and m.group(1) not in (f for _, f in facts):
+                    facts.append((ln, m.group(1)))
+            elif sec == "10" and line.lstrip().startswith("|"):
+                cells = [c.strip() for c in line.strip().strip("|").split("|")]
+                if len(cells) > 1 and cells[-1].lower() not in BLANK and not set(cells[-1]) <= set("-: "):
+                    walked |= set(re.findall(r"\bF\d+\b", " ".join(cells[:-1])))
+    return len(facts), ["%s:%d  %s: no section 10 row walks it to a result" % (path, ln, fid)
+                        for ln, fid in facts if fid not in walked]
+
+
+def none_facts(path):
+    """True when section 2 says it holds no facts about outside code ("Facts: none")."""
+    sec = ""
+    with open(path, errors="replace") as fh:
+        for line in fh:
+            if line.startswith("## "):
+                m = re.match(r"^##\s+(\d+)[.\s]", line)
+                sec = m.group(1) if m else ""
+            elif sec == "2" and re.match(r"^[-*\s]*\**facts\**:\s*none\b", line.strip(), re.I):
+                return True
+    return False
+
+
 def cmd_ledger(a):
     open_rows, seen, counts = [], defaultdict(list), defaultdict(int)
     family = defaultdict(list)
@@ -708,6 +751,9 @@ def cmd_ledger(a):
         if checked is not None:
             counts["barrier"] += checked[0]
             open_rows += [("barrier", "%s  %s" % (path, t)) for t in checked[1]]
+        n, unwalked = fact_checks(path) if a.only in (None, "fact") else (0, [])
+        counts["fact"] += n
+        open_rows += [("fact", t) for t in unwalked]
         for head, rows in tables:
             mech, state, built = column(head, "mechanism"), column(head, "state"), column(head, "built at")
             case, result = column(head, "case"), column(head, "test name", "result")
@@ -754,7 +800,8 @@ def cmd_ledger(a):
                     why.append(row[result] or "empty")
                 if why:
                     open_rows.append((kind, "%s:%d  %s: %s" % (path, ln, row[0][:90] or "(no id)", "; ".join(why))))
-    for kind in ("barrier", "finding", "decision", "case"):
+    counts = {k: n for k, n in counts.items() if n}
+    for kind in ("fact", "barrier", "finding", "decision", "case"):
         hits = [t for k, t in open_rows if k == kind]
         if hits:
             print("[open %s rows] %d of %d" % (kind, len(hits), counts[kind]))
@@ -772,6 +819,10 @@ def cmd_ledger(a):
               "more case. State the rule, list every site or cell from a grep or a grid, and test each one")
         for m, ids in sorted(families.items()):
             print("  %s: %s" % (m, ", ".join(ids)))
+    if a.only == "fact" and not counts:
+        print("section 2 numbers no facts: give each fact about code or a program you don't own an id (F1, F2) "
+              "and walk it in section 10, or write the line \"Facts: none\" in section 2 when there are none")
+        return 0 if any(none_facts(p) for p in a.files) else 1
     if not counts:
         print("no ledger table found: a finding ledger has Mechanism and State columns, a decision ledger "
               "has Built at, a case ledger starts with Case, a barrier log has Wave, Command, Exit and Tree")
@@ -993,6 +1044,13 @@ def barrier_checks(repo, path):
         if added > REVIEW_LINES and not any(r["reviewed"].lower() not in BLANK and not r["reviewed"].lower().startswith("none")
                                             for r in rows):
             why.append("%d lines added and no review recorded" % added)
+        said = [r["reviewed"] for r in rows if r["reviewed"].lower() not in BLANK]
+        later = [w for w in list(waves)[list(waves).index(wave) + 1:]
+                 if commits.get(w) or any(r["wave"] == w for r in logs)]
+        if later and said and all(v.lower().startswith("deferred") for v in said) \
+                and not any("slice" in v.lower() for v in said):
+            why.append("its review was deferred, but wave %s was built on it: only the last wave of a build or "
+                       "slice defers its review" % later[0])
         if why:
             problems.append("wave %s: %s" % (wave, "; ".join(why)))
     return checked, problems
@@ -1268,7 +1326,7 @@ def main(argv=None):
     g.add_argument("files", nargs="+", help="markdown files holding finding, decision or case ledgers")
     g.add_argument("--repo", default=".", help="repository path the cited file:line anchors and wave commits are "
                                                "checked in (default: .)")
-    g.add_argument("--only", choices=["barrier", "finding", "decision", "case"],
+    g.add_argument("--only", choices=["fact", "barrier", "finding", "decision", "case"],
                    help="check one kind of row, e.g. --only barrier between waves, while later waves' rows are "
                         "still open")
     g.set_defaults(func=cmd_ledger)

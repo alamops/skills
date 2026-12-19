@@ -147,11 +147,11 @@ Keep the fleet proportionate: group trivially small edits into one task rather t
 
 **Then check the plan against itself.** Pinned code, pseudo-code and rule orders are what agents implement exactly, so a mistake there ships faithfully and the tests written from the same plan agree with it. Take every §8 assumption, every §1 criterion, every §7 invariant, and every acceptance or QA item, one at a time, and trace it through the pinned interfaces and rule orders. An invariant is also held against each task line that touches what it protects: "email every receipt to the household account" and "gift orders stay hidden from the rest of the household" both sound fine, and can't both be built. In a first-match list, check that each case reaches the rule meant for it, rather than returning early on a rule above it. Each contradiction you find is a plan bug: fix the order, or take the assumption back to the owner.
 
-Walk the facts through the same way. For each §2 fact about how an outside program, API, platform or screen behaves, list every pinned sequence it touches, and walk that sequence with the fact applied, from each start state in the drive table. Start at the very first input and write what each input does, then what the target records next to what the user asked for. "Handled by step 3" hasn't been walked: step 3 can't bring back an input that was lost at step 1. Say §2 records that a label printer ignores SET_SIZE while a job is paused. That fact has to be walked through every sequence that sends SET_SIZE. If the plan pins "set size, send job", a printer somebody left paused prints on the wrong stock, and the app reports success. A sequence that works only when the fact doesn't apply is a plan bug. So is a safety claim in §7 ("the next job clears that") that no pinned step delivers. Measuring a fact doesn't mean the plan obeys it: the fact sits in §2, the sequence gets pinned pages later, and nobody reads the two together.
+Walk the facts through the same way. For each §2 fact about how an outside program, API, platform or screen behaves, list every pinned sequence it touches, and walk that sequence with the fact applied, from each start state in the drive table. Start at the very first input and write what each input does, then what the target records next to what the user asked for. A walk ends in a count or a state set beside the plan's own acceptance ("2 reloads, acceptance says 1"), plus what the person sees between your code's call and its effect. "Fires first" and "covers the other cases" aren't results. Where your code returns early, rethrows or passes an error or event on, the walk names the handler that gets it next in the dependency's source, because that handler acts too. "Handled by step 3" hasn't been walked: step 3 can't bring back an input that was lost at step 1. Say §2 records that a label printer ignores SET_SIZE while a job is paused. That fact has to be walked through every sequence that sends SET_SIZE. If the plan pins "set size, send job", a printer somebody left paused prints on the wrong stock, and the app reports success. A sequence that works only when the fact doesn't apply is a plan bug. So is a safety claim in §7 ("the next job clears that") that no pinned step delivers. Measuring a fact doesn't mean the plan obeys it: the fact sits in §2, the sequence gets pinned pages later, and nobody reads the two together.
 
 Then trace each acceptance row against every repo rule §2 lists. The plan checking itself can't catch a row that breaks a rule written somewhere else. A row that opens a connection, spawns a process with a credential, or changes a mode or default names the §2 rule it obeys. A row that breaks one is a plan bug: an agent will build it faithfully, and the review will send it back. Examples: one awaited request per account against a documented connection budget, a mode change the repo's own harness doc forbids, a background sweep that runs with whichever account happens to be on.
 
-**Run these checks as a pass of their own, and write down what they found.** Right after writing a plan you read what you meant, not what it says, so checks done from memory find nothing. Save the plan first (§5). If you can spawn agents, give a fresh read-only one the plan's path and the three paragraphs above. If you can't, re-read the plan from disk, top to bottom, as if someone else wrote it. Either way, fill in the plan's §10: one row per fact, assumption, criterion, invariant and acceptance item walked, with the sequence or rule it was walked through and what that turned up. Then fix what it found. "The plan is consistent" with no rows behind it means the check didn't happen.
+**Run these checks as a pass of their own, and write down what they found.** Right after writing a plan you read what you meant, not what it says, so checks done from memory find nothing. Save the plan first (§5). If you can spawn agents, give a fresh read-only one the plan's path and the three paragraphs above. If you can't, re-read the plan from disk, top to bottom, as if someone else wrote it. Either way, fill in the plan's §10: one row per fact (by its F id), assumption, criterion, invariant and acceptance item walked, with the sequence or rule it was walked through and what that turned up. Then fix what it found. The build's preflight runs `quality_gates.py ledger --only fact` (bundled with `execute-plan` and `implement`), which fails while any numbered fact has no §10 row with a result. "The plan is consistent" with no rows behind it means the check didn't happen.
 
 ## 4. Plan the tests
 
@@ -205,7 +205,8 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
    repo-relative path; repo standards that apply — lessons, checklists, ADRs, sibling
    layout — each with its path; spike verdicts with what was measured and under which
    versions; live facts checked, with the command; each fact about how an outside
-   program, API or screen behaves in its own row, so it can be walked through §3)
+   program, API or screen behaves in its own row, numbered F1, F2…, so it can be
+   walked through §3 — or the line "Facts: none")
 ## 3. Approach & key decisions   (alternatives considered and why this one; mark which
    decisions rest on evidence vs. reasoning)
 ## 4. Work breakdown — implementation tasks
@@ -261,7 +262,7 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
 ## 9. Completeness ledger
    | Item | Disposition | Task ID / reason / who deferred |
 ## 10. Self-check   (filled in after the plan is written, before it's presented)
-   | Fact, assumption, criterion, invariant or acceptance item | Walked through | Found → changed |
+   | Fact (F id), assumption, criterion, invariant or acceptance item | Walked through | Found → changed |
 ```
 
 ### The short plan, for a small change
@@ -272,7 +273,7 @@ It keeps every part the gate scripts and later steps read, and drops the rest:
 
 - **Keep**: §1 with its success criteria and production paths; §2's anchors, in a few lines; §4's task table (owned files, acceptance as given/when/then, risk tags, wired by) and its decision ledger; §5's test tasks and case ledger; §6's waves table with exact barrier commands; §7's invariants, plus any table whose trigger in §3 fires (a meeting point always keeps its table, whatever the size); §8 when anything is open; §10.
 - **Drop**: the alternatives write-up in §3 (one line naming the approach is enough), §9 unless remainder exists, slices, and every §7 table whose trigger doesn't fire.
-- **§10 is filled by re-reading the plan from disk yourself**, without a fresh agent, one row per acceptance item and invariant.
+- **§10 is filled by re-reading the plan from disk yourself**, without a fresh agent, one row per numbered fact, acceptance item and invariant. A small change is where a fact about outside code gets written in §2 and never walked, so the fact rows stay.
 
 If the build finds the change crossing the bar (a third wave, a trust surface, a second subsystem), it stops before the wave that crosses it and the plan is brought up to the full template for the rest.
 

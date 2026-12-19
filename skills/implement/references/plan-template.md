@@ -21,7 +21,8 @@ Phase 3 of `implement` saves the plan to `docs/plans/<feature-slug>.md` with thi
    the spec by repo-relative path; the repo standards that apply — lessons, checklists,
    ADRs, sibling layout — each with its path; spike verdicts with what was measured
    and under which versions; live facts checked, with the command; each fact about how
-   an outside program, API or screen behaves in its own row)
+   an outside program, API or screen behaves in its own row, numbered F1, F2…, or the
+   line "Facts: none")
 ## 3. Approach & key decisions  (alternatives considered; why this one — mark which
    decisions rest on spike evidence vs. on reasoning)
 ## 4. Work breakdown — implementation tasks
@@ -124,6 +125,6 @@ Phase 3 of `implement` saves the plan to `docs/plans/<feature-slug>.md` with thi
    is unavailable under --no-follow-ups, and under --auto since nobody is there
    to defer. A bare "deferred" is not a row)
 ## 10. Self-check  (filled in after the plan is written, before it's presented: one row per
-   fact, assumption, criterion, invariant and acceptance item — what it was walked through, what
+   fact (by its F id, each walked to a count or state), assumption, criterion, invariant and acceptance item — what it was walked through, what
    that found, what changed)
 ```
