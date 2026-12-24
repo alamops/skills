@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -156,6 +157,121 @@ def facts_and_deferral(failures):
         g = run([sys.executable, SCRIPT, "ledger", "--only", "barrier", plan], cwd=repo)
         if "wave 1: its review was deferred, but wave 2 was built on it" not in g.stdout or "wave 2:" in g.stdout:
             failures.append("ledger should flag wave 1's deferred review, and not the last wave's:\n" + g.stdout)
+
+
+TRACE_PLAN = """# Plan
+
+## 4. Tasks
+
+| ID | Goal | Owned files | Risk |
+| --- | --- | --- | --- |
+| T1 | checkout | `src/app/Checkout/index.ts`, `src/app/Checkout/checkout.test.ts` | state |
+| T2 | boot | `src/main.ts` | none |
+
+| Decision | Task | Built at | Test |
+| --- | --- | --- | --- |
+| Totals add up (`shop-spec.md:7`) | T1 | not built | not built |
+| "Tax shows on its **own line**" | T1 | not built | not built |
+| Everything in shop-spec.md:8-12 | T1 | not built | not built |
+
+Prose that cites shop-spec.md:8 isn't a row.
+"""
+TRACE_SPEC = """# Shop spec
+
+See the map.
+
+| Behaviour | Where |
+| --- | --- |
+| Totals add up | `src/app/Checkout/` |
+| Refunds round down to the cent | `src/app/Checkout/Options/` |
+| Tax shows on its own line | src/app/Checkout/index.ts |
+| Invoices print | `src/app/Invoices/index.ts` |
+| Everything lives in the app folder | `src/app/` |
+- The badge in `src/app/Checkout/Badge.ts` counts open carts
+
+```
+- src/app/Checkout/tree.ts
+```
+"""
+
+
+def trace_notes_and_reviews(failures):
+    """trace lists owned-folder spec entries with no plan row; hygiene reads hand-offs and departures in comments
+    only; a logged review of its head covers a wave that deferred."""
+    with tempfile.TemporaryDirectory() as tmp:
+        plan, spec = os.path.join(tmp, "plan.md"), os.path.join(tmp, "shop-spec.md")
+        for path, text in ((plan, TRACE_PLAN), (spec, TRACE_SPEC)):
+            with open(path, "w") as fh:
+                fh.write(text)
+        t = run([sys.executable, SCRIPT, "trace", "--plan", plan, spec])
+        got = [l.split("shop-spec.md:")[1].split()[0] for l in t.stdout.splitlines() if "UNTRACED" in l]
+        if t.returncode != 1 or got != ["8", "12"]:
+            failures.append("trace should list lines 8 and 12 only, got %s:\n%s" % (got, t.stdout + t.stderr))
+        with open(plan, "a") as fh:
+            fh.write("\n| Item | Disposition |\n| --- | --- |\n| shop-spec.md:8, 12 | out of scope: the options ticket |\n")
+        t = run([sys.executable, SCRIPT, "trace", "--plan", plan, spec])
+        if t.returncode != 0:
+            failures.append("trace with every entry cited exit %d:\n%s" % (t.returncode, t.stdout))
+        if run([sys.executable, SCRIPT, "trace", "--plan", spec, spec]).returncode != 2:
+            failures.append("trace with no task table should exit 2")
+        if run([sys.executable, SCRIPT, "trace", "--plan", plan, "nowhere.md"]).returncode != 2:
+            failures.append("trace with a missing spec should exit 2")
+
+        repo = os.path.join(tmp, "shop")
+        os.makedirs(os.path.join(repo, "docs", "plans"))
+        os.makedirs(os.path.join(repo, "src"))
+        env = dict(os.environ, GIT_AUTHOR_NAME="fixture", GIT_AUTHOR_EMAIL="f@example.com",
+                   GIT_COMMITTER_NAME="fixture", GIT_COMMITTER_EMAIL="f@example.com")
+
+        def commit(msg):
+            run(["git", "add", "-A"], cwd=repo, env=env)
+            run(["git", "commit", "-q", "-m", msg], cwd=repo, env=env)
+            return run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+
+        def write(rel, text):
+            with open(os.path.join(repo, rel), "w") as fh:
+                fh.write(text)
+
+        run(["git", "init", "-q", "-b", "main"], cwd=repo)
+        write("src/a.ts", "export {}\n")
+        base = commit("base")
+        note = "The total departs from the spec until design answers\n"
+        write("src/cart.ts", "// The billing feature adds refunds here\nconst label = 'the billing feature adds tax'\n"
+                             "run() // keep the old look for now\nconst x = 'closed for now' // shown at night\n")
+        write("README.md", note)
+        write("docs/plans/other.md", note)
+        h = run([sys.executable, SCRIPT, "hygiene", "--repo", repo, "--base", base, "--worktree"])
+        hand, dep = section(h.stdout, "[handoff-comment]"), section(h.stdout, "[departure-note]")
+        if "src/cart.ts:1 " not in hand or "src/cart.ts:2 " in hand:
+            failures.append("hygiene handoff-comment wrong:\n" + h.stdout)
+        if "src/cart.ts:3 " not in dep or "README.md:1 " not in dep or "src/cart.ts:4 " in dep or "docs/plans" in dep:
+            failures.append("hygiene departure-note wrong:\n" + h.stdout)
+
+        plan = os.path.join(repo, "docs", "plans", "p.md")
+        text = ("# Plan\n\n| Field | Value |\n| --- | --- |\n| Base SHA | `%s` |\n\n## 6. Waves\n\n"
+                "| Wave | Tasks | Barrier command | Checkpoint |\n| --- | --- | --- | --- |\n" % base)
+        write("docs/plans/p.md", text + "".join("| %d | T%d | `true` | - |\n" % (w, w) for w in (1, 2, 3)))
+        heads = {}
+        for wave in ("1", "2", "3"):
+            write("src/w%s.ts" % wave, "export const w = %s\n" % wave)
+            run([sys.executable, SCRIPT, "barrier", "--plan", plan, "--wave", wave,
+                 "--reviewed-by", "deferred: the code review that follows", "--", "true"], cwd=repo)
+            heads[wave] = commit("wave %s: part" % wave)
+
+        def flagged(review_head):
+            with open(plan) as fh:
+                before = fh.read()
+            with open(plan, "a") as fh:
+                fh.write("\n| Review | Head |\n| --- | --- |\n| R1 | `%s` |\n" % review_head[:10])
+            out = run([sys.executable, SCRIPT, "ledger", "--only", "barrier", plan], cwd=repo).stdout
+            with open(plan, "w") as fh:
+                fh.write(before)
+            return [w for w in ("1", "2", "3") if "wave %s: its review was deferred" % w in out]
+
+        for head, want in ((heads["1"], ["2"]), (heads["2"], ["1"]), (heads["3"], ["1", "2"]), ("0" * 40, ["1", "2"])):
+            if flagged(head) != want:
+                failures.append("review log at %s: flagged waves %s, expected %s" % (head[:8], flagged(head), want))
+    return 10
 
 
 def barrier_and_brief(failures):
@@ -431,9 +547,34 @@ def ledger_edges(failures):
     return 2
 
 
+def same_second_edit(failures):
+    """git compares whole seconds, so an edit that keeps a file's size, made in the second it was staged, is only
+    seen while the index keeps its own timestamp. barrier hashes a copy of the index, which has to keep it too."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, plan = os.path.join(tmp, "shop"), os.path.join(tmp, "plan.md")
+        os.makedirs(repo)
+        with open(plan, "w") as fh:
+            fh.write("| Wave | Barrier command |\n| --- | --- |\n| 1 | `true` |\n")
+        run(["git", "init", "-q", "-b", "main"], cwd=repo)
+        time.sleep(1 - time.time() % 1)  # stage and edit inside one second
+        for text in ("1\n", "2\n"):
+            with open(os.path.join(repo, "a.ts"), "w") as fh:
+                fh.write(text)
+            if text == "1\n":
+                run(["git", "add", "-A"], cwd=repo)
+        time.sleep(1.1)
+        b = run([sys.executable, SCRIPT, "barrier", "--plan", plan, "--wave", "1", "--", "true"], cwd=repo)
+        run(["git", "add", "-A"], cwd=repo)
+        tree = run(["git", "write-tree"], cwd=repo).stdout.strip()
+        if not tree or "on tree %s" % tree[:12] not in b.stdout:
+            failures.append("barrier hashed a stale tree after a same-second edit, expected %s:\n%s" % (tree[:12], b.stdout))
+    return 1
+
+
 def main():
     failures = []
-    gate_checks = barrier_and_brief(failures) + barrier_edges(failures) + ledger_edges(failures)
+    gate_checks = barrier_and_brief(failures) + barrier_edges(failures) + ledger_edges(failures) + trace_notes_and_reviews(failures) \
+        + same_second_edit(failures)
     with tempfile.TemporaryDirectory() as tmp:
         repo = os.path.join(tmp, "fixture")
         os.mkdir(repo)

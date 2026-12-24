@@ -22,7 +22,7 @@ Phase 3 of `implement` saves the plan to `docs/plans/<feature-slug>.md` with thi
    ADRs, sibling layout — each with its path; spike verdicts with what was measured
    and under which versions; live facts checked, with the command; each fact about how
    an outside program, API or screen behaves in its own row, numbered F1, F2…, or the
-   line "Facts: none")
+   line "Facts: none: <outside calls checked>")
 ## 3. Approach & key decisions  (alternatives considered; why this one — mark which
    decisions rest on spike evidence vs. on reasoning)
 ## 4. Work breakdown — implementation tasks
@@ -69,7 +69,8 @@ Phase 3 of `implement` saves the plan to `docs/plans/<feature-slug>.md` with thi
    skipped, never passed)
    | Wave | Tasks | Barrier command — only exact commands, each in backticks | Checkpoint |
    "All tests green" isn't a barrier: name the commands from the run recipe and CI.
-   Phase 4 appends a barrier log, written by `quality_gates.py barrier`.
+   Phase 4 appends a barrier log, written by `quality_gates.py barrier`, and each fix
+   round adds the review it answers to a review log: | Review | Head |.
    Delivery slices: when the change will be too big to review as one diff (roughly
    >1,500 changed lines, or several subsystems), the stack of PRs it ships as — each
    one wired, green, and deleting what it doesn't wire.
@@ -104,6 +105,15 @@ Phase 3 of `implement` saves the plan to `docs/plans/<feature-slug>.md` with thi
    Destination tables: one per result that lands after an await where the user can
    change things — every path that submits, clears, closes, hides, disables or reuses
    the destination, and the user typing on → where the result goes; none loses work.
+   In-flight tables: one per async action behind a question or a busy state — the question
+   (showing, busy, dismissed by a page change, asked again, asked again and unanswered) ×
+   the answer (each success, each refusal, none) in full, then where the person is and what
+   a refetch or another device did to the list, once per question state → focus, message,
+   page and row. Rows only where the outcome differs; past about 20, simplify the design.
+   Never/always rules: every site from a grep × every cause that reaches it (the user, the
+   app's own follow-through, a refetch, another device, a timer, sign-out, a route change).
+   Reference rows: when the repo names a reference app for what the spec leaves open, one
+   per user-visible action — its file:line, pending, failure, second press, what we do.
    Run tables: one per sync, sweep, queue, shared budget or expiry clock — order and where
    the next run picks up, cap, cost at 10× volume against the budget, who waits and until
    when, access lost then partly returned, items removed at the source, a person changing
