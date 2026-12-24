@@ -95,7 +95,7 @@ Every hit is a **lead, not a finding**. Confirm it against the code, then report
 
 The full first review, for medium and large changes:
 
-- **A contract-trace pass.** Quote each requirement from the ticket, the spec sections it cites, the product docs those cite, and every numbered rule, matrix cell and owner decision in the plan. Mark each met (file:line and the test that pins it) or not. A requirement with neither is a finding. An item that lists several things (modules, parameters, files) is a line for each, so "item 12 ✔" for one of its five modules is four ✘ rows. When the change has a plan, `python3 scripts/quality_gates.py trace --plan <plan> <spec files>` lists spec entries about its files that no plan row covers. Checking the plan task by task misses everything that sits outside the tasks.
+- **A contract-trace pass.** Quote each requirement from the ticket, the spec sections it cites, the product docs those cite, and every numbered rule, matrix cell and owner decision in the plan. Mark each met (file:line and the test that pins it) or not. A requirement with neither is a finding. An item that lists several things (modules, parameters, files) is a line for each, so ✔ for one of three parts is two ✘ rows. When the change has a plan, `python3 scripts/quality_gates.py trace --plan <plan> <spec files>` lists spec entries about its files that no plan row covers. Checking the plan task by task misses everything that sits outside the tasks.
 - **At least one correctness pass besides your own read**, and an interaction pass per meeting point.
 - **The suite, run** (every tier). Read the implementer's full log for the reviewed head when one exists, such as the plan's barrier log, whose rows carry a hash of the tree. Run yourself only the test scripts the repo defines that no log at that exact head covers. Running the same suite a second time on the same tree finds nothing new. A red test is a finding until it's shown to fail at the base too. A first review that ran nothing leaves the failures that were already there for the second.
 
@@ -140,7 +140,7 @@ Each correctness pass also reads **every changed hunk** in its area and asks §5
 - **A late result**, one that lands after an await in something the user can change while it's pending (a field, a form, a draft), meets every path that submits, clears, closes, hides, disables or reuses that destination, and the user typing on. Where does the result go in each case?
 - **A new holder of a limited resource** (connections, a device, a lock, a port, a worker) meets every other holder and the budget the repo's rules set.
 
-A rule that says never, always or every ("focus never falls to the page body") is walked the same way, by cause as well as by site: the user's action, the app's own follow-through, a refetch, another device or tab, a timer, sign-out, a route change. Name any cause you didn't probe in the header.
+A rule that says never, always or every ("a draft is never lost") is walked the same way, by cause as well as by site: the user's action, the app's own follow-through, a refetch, another device or tab, a timer, sign-out, a route change. Name any cause you didn't probe in the header.
 
 Run these from round 1. If the plan has a lifecycle matrix, axis table, owner table or destination table, start from it and check it's complete against the grep. Interaction bugs need two subsystems in view at once, so a dimension pass and a per-subsystem correctness pass each see half of one and pass it. They're also where the old code the diff didn't touch breaks.
 

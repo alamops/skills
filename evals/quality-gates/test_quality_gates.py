@@ -165,13 +165,13 @@ TRACE_PLAN = """# Plan
 
 | ID | Goal | Owned files | Risk |
 | --- | --- | --- | --- |
-| T1 | order menu | `src/app/OrderMenu/index.ts`, `src/app/OrderMenu/menu.test.ts` | state |
+| T1 | checkout | `src/app/Checkout/index.ts`, `src/app/Checkout/checkout.test.ts` | state |
 | T2 | boot | `src/main.ts` | none |
 
 | Decision | Task | Built at | Test |
 | --- | --- | --- | --- |
-| Archive asks first (`shop-spec.md:7`) | T1 | not built | not built |
-| "The menu closes on **Escape**" | T1 | not built | not built |
+| Totals add up (`shop-spec.md:7`) | T1 | not built | not built |
+| "Tax shows on its **own line**" | T1 | not built | not built |
 | Everything in shop-spec.md:8-12 | T1 | not built | not built |
 
 Prose that cites shop-spec.md:8 isn't a row.
@@ -182,15 +182,15 @@ See the map.
 
 | Behaviour | Where |
 | --- | --- |
-| Archive asks first | `src/app/OrderMenu/` |
-| Refund is in the options menu | `src/app/OrderMenu/Options/` |
-| The menu closes on Escape | src/app/OrderMenu/index.ts |
+| Totals add up | `src/app/Checkout/` |
+| Refunds round down to the cent | `src/app/Checkout/Options/` |
+| Tax shows on its own line | src/app/Checkout/index.ts |
 | Invoices print | `src/app/Invoices/index.ts` |
 | Everything lives in the app folder | `src/app/` |
-- The badge in `src/app/OrderMenu/Badge.ts` counts open orders
+- The badge in `src/app/Checkout/Badge.ts` counts open carts
 
 ```
-- src/app/OrderMenu/tree.ts
+- src/app/Checkout/tree.ts
 ```
 """
 
@@ -235,16 +235,16 @@ def trace_notes_and_reviews(failures):
         run(["git", "init", "-q", "-b", "main"], cwd=repo)
         write("src/a.ts", "export {}\n")
         base = commit("base")
-        note = "The ring departs from the spec until design answers\n"
-        write("src/menu.ts", "// The billing feature adds refunds here\nconst label = 'the billing feature adds tax'\n"
+        note = "The total departs from the spec until design answers\n"
+        write("src/cart.ts", "// The billing feature adds refunds here\nconst label = 'the billing feature adds tax'\n"
                              "run() // keep the old look for now\nconst x = 'closed for now' // shown at night\n")
         write("README.md", note)
         write("docs/plans/other.md", note)
         h = run([sys.executable, SCRIPT, "hygiene", "--repo", repo, "--base", base, "--worktree"])
         hand, dep = section(h.stdout, "[handoff-comment]"), section(h.stdout, "[departure-note]")
-        if "src/menu.ts:1 " not in hand or "src/menu.ts:2 " in hand:
+        if "src/cart.ts:1 " not in hand or "src/cart.ts:2 " in hand:
             failures.append("hygiene handoff-comment wrong:\n" + h.stdout)
-        if "src/menu.ts:3 " not in dep or "README.md:1 " not in dep or "src/menu.ts:4 " in dep or "docs/plans" in dep:
+        if "src/cart.ts:3 " not in dep or "README.md:1 " not in dep or "src/cart.ts:4 " in dep or "docs/plans" in dep:
             failures.append("hygiene departure-note wrong:\n" + h.stdout)
 
         plan = os.path.join(repo, "docs", "plans", "p.md")
