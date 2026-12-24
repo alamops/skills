@@ -35,6 +35,7 @@ Whether or not an investigation exists, make sure the plan stands on these thing
 - **The runtime and trust shape.** Find out how many instances run, and what happens during a rolling deploy or on a crash between steps. Find out who can send input, and with what privilege: users by role, webhook senders, outside contributors, workers or agents running code the system didn't write. List which privileged actions they can reach. For a client app, list the contexts that run code (the foreground UI, a background or headless task, a notification handler, a cold start from a link) and what state each one has. A headless task has no in-memory store, and may run before persisted state is loaded. §7 needs all of this to name the invariants. If the code and the infra don't settle it, it's a question for the owner.
 - **Live facts the plan rests on.** Check how an external system actually behaves with a read-only query, rather than assuming. Use `gh api …`, a cloud CLI's `describe` or `list`, or `git ls-remote`. Check that an environment, branch, workflow or secret path the plan names actually exists. For each SDK or API version the plan picks, record its support end date, with the page that states it. When a spike or a live check proves a flag or API on one version, plan a task that gates older versions, with the observed version and the exact flag in its acceptance. The spike proved it works on the version you ran. Users run older ones, and there the flag is an unknown-option error.
 - **Defaults that drop or rewrite content.** List each setting of a library, model or platform the change relies on, whether you set it or take its default, that can drop, refuse or rewrite what the user gave: a minimum length, a filter, a suppression or block list, a normalization the library applies. (Your own escaping or formatting is a text transform, below.) For each, record in §2 the value chosen, one input that must survive it, and one it must remove. Both become tests against the real library, not a fake. A default nobody wrote down drops real input in production, and a test against a fake can't notice.
+- **What outside calls do by themselves.** For each library, SDK or tool call on a state-changing path that navigates, stores, compares, restores or dismisses, add a numbered §2 fact read from the pinned source at its file and line: what it does on its own, its defaults, and the option that stops it. An auth SDK's sign-out may move the window, a router may copy state into the next entry, and a screenshot tool's default tolerance may ignore the very change it's there to catch. Test tools count: a comparison's defaults decide what the test can see. "Facts: none" names the calls you checked.
 - **Platform rules for lifecycle calls.** For every OS or runtime API the plan calls on a lifecycle change (going to the background, boot, a headless task, waking from a push), record the platform's restriction at the pinned version in §2, with the native-source line or doc that states it. For example, Android 12+ refuses to start a foreground service from the background. A library's config-plugin flags tell you how it's installed, not what the OS lets it do at runtime. A plan that schedules a call the OS refuses ships a feature that never runs, and no local test will notice.
 
 **If load-bearing questions are still open** and nobody grilled the owner, ask them in one structured pass before writing — the few whose answer would change the plan's shape, not a full interrogation. (For a large or ambiguous change, suggest `grill` instead.) If the owner says "just write it", proceed and log each assumption in §8. Never plan silently over an unasked question: a plan built on an assumption nobody sees is how the wrong thing gets built efficiently. A skipped **one-way-door** question is different: trust boundaries, auth, destructive data changes, public contracts, money. Don't answer it on the owner's behalf. Plan the narrowest safe option, mark it **unratified** at the top of §8, and say in the hand-off that it belongs in the PR body for a reviewer to ratify.
@@ -109,6 +110,24 @@ Under the table, state the one rule that fills the cells, such as "the innermost
 
 No row may lose what the user made. "It lands in the field" describes the one row where nothing happened meanwhile.
 
+**Give an async action behind a question an in-flight table.** A confirm that starts a delete, a submit that keeps its dialog busy, a payment sheet: these get planned from two or three scenarios, and then each review round finds one more cell. Build the rows from the axes instead:
+
+- **the question**: showing, busy, dismissed by a page change, asked again, asked again and left unanswered;
+- **the answer**: each success, each refusal, no answer;
+- **where the person is**: same page, Back or Forward, another item, signed out;
+- **the list behind it**: a refetch drops or reorders the row, another device already did the action.
+
+Don't multiply everything out. Cross the question with the answer in full, then take each value of the other two once against every question state it can meet, and write a row only where the outcome differs:
+
+| Question state | Answer, place or list event | Focus, message, page and row afterwards | Built at | Test |
+| --- | --- | --- | --- | --- |
+
+If the table passes about 20 rows, the design has too many states. Look for one with fewer (asking again rejoins the action already running, say) before writing more rows.
+
+**Give a "never" or "always" rule its causes.** For an invariant such as "focus never falls to the page body", list the sites from a grep, and next to them the causes that can reach each: the user's action, the app's own follow-through, a refetch, another device or tab, a timer, sign-out, a route change. One row and one test per cause that reaches a site. A list of sites alone misses the removal nobody on this device asked for.
+
+**Walk the reference where the spec is silent.** When the repo's rules name one ("do what the mobile app does"), each user-visible action the plan adds gets a §7 row: the reference's file:line, what it does while pending, on failure and on a second press, and what this build does. A difference is a §8 decision.
+
 **Give everything that runs again and again a run table.** A sync, a sweep, a queue, a poller, a shared budget or an expiry clock is planned one run at a time and fails over weeks. For each one, or each source it handles, fill in:
 
 | Order, and where the next run picks up | Cap per run | Cost at 10× volume, against the budget | Who waits when the budget is spent, and until when | Access lost, then partly returned | Item removed or restricted at the source | A person changes something mid-run | Built at | Test |
@@ -141,9 +160,9 @@ Keep the fleet proportionate: group trivially small edits into one task rather t
 
 **Plan the delivery, not just the waves.** If the change will be too big to review as one diff, plan it as a stack of PRs in dependency order and record the slices in §6. Roughly, that's more than 1,500 changed lines, or several subsystems. Each slice must be wired, green, and reviewable on its own, and must delete anything it doesn't wire. A reviewer can work through a stack. One PR of tens of thousands of lines gets skimmed, or returned unreviewed. When the change depends on work in another repo, list each dependency and its state (merged, open, not pushed) in §7, with the merge and apply order.
 
-**Validate before you finish.** Cross-check the owned-files lists of every wave; if any path appears twice in one wave, the wave is invalid — re-partition it. Then check every task has a *wired by*, and every §1 criterion has a producing task. Check that every new axis has its table, every new child entity its matrix (inferred states and repeated actions included), every new client kind its interaction matrix and exit tables, every ordering rule its sequence table, everything you drive its drive table, every shared input its owner table, every late result its destination table, every recurring job its run table and every removal its leftovers row, and that the tasks they govern cite them.
+**Validate before you finish.** Cross-check the owned-files lists of every wave; if any path appears twice in one wave, the wave is invalid — re-partition it. Then check every task has a *wired by*, and every §1 criterion has a producing task. Check that every new axis has its table, every new child entity its matrix (inferred states and repeated actions included), every new client kind its interaction matrix and exit tables, every ordering rule its sequence table, everything you drive its drive table, every shared input its owner table, every late result its destination table, every async action behind a question its in-flight table, every never-or-always rule its causes, every recurring job its run table and every removal its leftovers row, and that the tasks they govern cite them.
 
-**Finish §4 with the decision ledger.** One row for every numbered decision, invariant, assumption and success criterion in the plan, with the task that builds it. Quote the rule with its numbers and conditions, because those are the parts that get dropped. *Built at* starts as "not built". Whoever verifies the task fills in the file:line and the test, and `execute-plan` won't close a slice over an empty cell. A decision no task builds shows up here, while it's still cheap.
+**Finish §4 with the decision ledger.** One row for every numbered decision, invariant, assumption and success criterion in the plan, with the task that builds it. Quote the rule with its numbers and conditions, because those are the parts that get dropped. *Built at* starts as "not built". Whoever verifies the task fills in the file:line and the test, and `execute-plan` won't close a slice over an empty cell. A decision no task builds shows up here, while it's still cheap. A spec item that lists several things gets a row for each. When the spec names files or folders, `quality_gates.py trace --plan <plan> <spec files>` (bundled with `execute-plan` and `implement`) lists its rows about paths these tasks own that no plan row cites as `<spec file>:<line>` or quotes.
 
 **Then check the plan against itself.** Pinned code, pseudo-code and rule orders are what agents implement exactly, so a mistake there ships faithfully and the tests written from the same plan agree with it. Take every §8 assumption, every §1 criterion, every §7 invariant, and every acceptance or QA item, one at a time, and trace it through the pinned interfaces and rule orders. An invariant is also held against each task line that touches what it protects: "email every receipt to the household account" and "gift orders stay hidden from the rest of the household" both sound fine, and can't both be built. In a first-match list, check that each case reaches the rule meant for it, rather than returning early on a rule above it. Each contradiction you find is a plan bug: fix the order, or take the assumption back to the owner.
 
@@ -206,7 +225,7 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
    layout — each with its path; spike verdicts with what was measured and under which
    versions; live facts checked, with the command; each fact about how an outside
    program, API or screen behaves in its own row, numbered F1, F2…, so it can be
-   walked through §3 — or the line "Facts: none")
+   walked through §3 — or the line "Facts: none: <outside calls checked>")
 ## 3. Approach & key decisions   (alternatives considered and why this one; mark which
    decisions rest on evidence vs. reasoning)
 ## 4. Work breakdown — implementation tasks
@@ -227,7 +246,8 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
    skipped, never passed; delivery slices — the stack of PRs — when the change is too
    big for one review)
    | Wave | Tasks | Barrier command — only exact commands, each in backticks | Checkpoint |
-   The build appends a barrier log, written by `quality_gates.py barrier`.
+   The build appends a barrier log, written by `quality_gates.py barrier`, and each fix
+   round adds the review it answers to a review log: | Review | Head |.
 ## 7. Invariants, runtime shape & risks   (every table has a Task column, empty for rows every
    task must respect, and its rows end in | Built at | Test |, both starting as "not built")
    Invariants: <rule> — enforced at <one place> — every path routes through it.
@@ -247,6 +267,9 @@ Save to `docs/plans/<slug>.md` — reuse the slug from an existing investigation
    Destination tables: one per result that lands after an await where the user can
    change things — every path that submits, clears, closes, hides, disables or reuses
    the destination, and the user typing on → where the result goes, what the user sees.
+   In-flight tables: one per async action behind a question — question state × answer,
+   place and list events → focus, message, page and row.
+   Never/always rules: sites × causes. Reference rows: what the named reference app does.
    Run tables: one per sync, sweep, queue, budget or clock — order and resume point, cap,
    cost at 10× volume, who waits, lost access, removed items, changes mid-run.
    Leftovers: one row per removal and its undo — rows and people left behind, what they

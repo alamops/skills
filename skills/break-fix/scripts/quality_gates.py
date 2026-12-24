@@ -12,6 +12,7 @@ Subcommands
            paths cited as specs, focused/skipped tests, silent test guards, fail-open secret
            checks, non-constant-time signature compares, floating promises, overlapping
            async intervals, unordered LIMIT 1, swallowed errors, env reads outside config,
+           comments that hand work to someone else or note a departure from the spec,
            literals duplicating config defaults, and commit-message/diff-size mismatches.
   suite    Reads JUnit XML and/or Jest/Vitest JSON reports and flags a green run that
            didn't really run: failures, skips, suites whose tests all took ~0 ms, a test
@@ -33,6 +34,9 @@ Subcommands
            the sections for the task's risk tags, lists the task's owned files, carries
            the plan's section 7 (its prose and every table row, except rows whose Task
            column names only other tasks), and names the self-check.
+  trace    Lists the spec's table rows and list items that name a path the plan's tasks own
+           (the file, its folder, or something beside it) and that no table row in the plan
+           cites as <spec file>:<line> or quotes. Entries inside code fences aren't read.
 
 Output is plain text grouped by check, with path:line anchors. These are LEADS, not
 verdicts: every hit needs a human or model to confirm it against the code. Heuristics are
@@ -375,7 +379,17 @@ HYGIENE = [
       why="an error is swallowed; the failure becomes invisible"),
     H("env-outside-config", r"(process\.env\b|os\.environ\b|os\.getenv\s*\(|Deno\.env\.get)", "code-nonconfig",
       why="configuration read outside the config module: unvalidated and invisible to config tests"),
+    H("handoff-comment", r"\bthe\s+[\w-]+(\s+[\w-]+)?\s+(feature|slice|ticket|team|epic|milestone)\s+(adds|wires|owns|builds|handles|provides|will)\b"
+      r"|\b(wired|added|built|handled|supplied)\s+(up\s+)?(by|in)\s+(the|a|an|another)\s+([\w-]+\s+){0,2}(feature|slice|ticket|wave|pr|task)\b"
+      r"|\b(in|by)\s+a\s+(later|future|follow-?up)\s+(slice|ticket|wave|pr|task|change)\b|\bnot\s+(wired|built)\s+(up\s+)?yet\b", "comment",
+      re.I, "a comment hands work to someone else, which is a TODO in prose; build it, or give it a row in the plan's section 9"),
+    H("departure-note", r"\bfor now\b|\bpending\s+(design|product|owner|confirmation|approval|sign-?off)\b|\buntil\s+(design|product|the\s+owner)\b"
+      r"|\bdepart(s|ure)?\s+from\s+the\b|\b(instead\s+of|differs?\s+from|unlike)\s+the\s+(\w+\s+)?(spec|design|mock-?ups?)\b", "comment-or-doc",
+      re.I, "a departure from the spec noted where the owner won't see it; give it a row in the plan's section 8"),
 ]
+# Plans, specs and reviews are where hand-offs and departures belong.
+RECORD_PATH = re.compile(r"(^|/)(plans?|specs?|reviews?|adrs?)/", re.I)
+COMMENT = re.compile(r"(?://|/\*|<!--|(?:^|\s)#\s|^\s*\*\s)(.*)")
 
 
 def config_defaults(repo, head):
@@ -415,6 +429,11 @@ def cmd_hygiene(a):
                 continue
             if w == "code-nonconfig" and CONFIG_PATH.search(path):
                 continue
+            if w in ("comment", "comment-or-doc"):
+                doc = w == "comment-or-doc" and ext(path) in (".md", ".mdx")
+                note = COMMENT.search(text) if code and not test else None
+                if RECORD_PATH.search(path) or not (doc or note) or not chk["re"].search(text if doc else note.group(1)):
+                    continue
             if chk["re"].search(text):
                 if chk["name"] == "unordered-limit-1":
                     window = " ".join(t for l, t in by_file[path] if ln - 4 <= l <= ln)
@@ -809,7 +828,8 @@ def cmd_ledger(a):
                 print("  " + t)
     repeats = {m: ids for m, ids in seen.items() if len({i.rpartition("-")[0] for i in ids}) > 1}
     if repeats:
-        print("[repeat mechanism] don't patch these again: simplify the design, or take it to the owner")
+        print("[repeat mechanism] don't patch these again: simplify the design, or take it to the owner. With no "
+              "owner to answer, build the option with the fewest states and record it as unratified")
         for m, ids in sorted(repeats.items()):
             print("  %s: must-fixes in more than one review (%s)" % (m, ", ".join(ids)))
     families = {m: ids for m, ids in family.items()
@@ -980,6 +1000,27 @@ def wave_commits(top, base):
     return out
 
 
+def review_heads(path):
+    """Commits the plan's review log (a table with Review and Head columns) says a review read."""
+    out = []
+    for head, rows in md_tables(path):
+        h = column(head, "head")
+        if head[:1] != ["review"] or h is None:
+            continue
+        for _, row in rows:
+            m = re.search(r"\b[0-9a-f]{7,40}\b", row[h]) if len(row) > h else None
+            if m:
+                out.append(m.group(0))
+    return out
+
+
+def read_between(top, heads, mine, after):
+    """True when a logged review's head holds this wave's last commit and none of the next wave's."""
+    def holds(head, sha):
+        return git_try(top, "merge-base", "--is-ancestor", sha, head) is not None
+    return bool(mine) and any(holds(h, mine[0][0]) and not any(holds(h, sha) for sha, _ in after) for h in heads)
+
+
 def added_in(top, commit, exclude):
     out = git_try(top, "show", "--numstat", "--format=", commit, "--", ":(top)", *([exclude] if exclude else [])) or ""
     return sum(int(n.split("\t")[0]) for n in out.splitlines() if n.split("\t")[0].isdigit())
@@ -1015,7 +1056,7 @@ def barrier_checks(repo, path):
         if stray:
             problems.append("wave %s is logged or committed but isn't in the waves table (its waves: %s)"
                             % (", ".join(stray), ", ".join(waves) or "none"))
-    exclude, checked = plan_exclude(top, path), 0
+    exclude, checked, heads = plan_exclude(top, path), 0, review_heads(path)
     for wave, planned in waves.items():
         rows, mine = [r for r in logs if r["wave"] == wave], commits.get(wave, [])
         if not rows and not mine:
@@ -1048,9 +1089,11 @@ def barrier_checks(repo, path):
         later = [w for w in list(waves)[list(waves).index(wave) + 1:]
                  if commits.get(w) or any(r["wave"] == w for r in logs)]
         if later and said and all(v.lower().startswith("deferred") for v in said) \
-                and not any("slice" in v.lower() for v in said):
-            why.append("its review was deferred, but wave %s was built on it: only the last wave of a build or "
-                       "slice defers its review" % later[0])
+                and not any("slice" in v.lower() for v in said) \
+                and not read_between(top, heads, mine, commits.get(later[0], [])):
+            why.append("its review was deferred, but wave %s was built on it: only the last wave of a build, slice or "
+                       "fix round defers its review. If a review did read it before wave %s, add that review and "
+                       "the head it read to the plan's review log" % (later[0], later[0]))
         if why:
             problems.append("wave %s: %s" % (wave, "; ".join(why)))
     return checked, problems
@@ -1289,6 +1332,109 @@ def cmd_brief(a):
     return 0
 
 
+# ---------------------------------------------------------------- spec trace
+
+SPEC_PATH = re.compile(r"[\w@.-]+(?:/[\w@.\[\]()$-]+)+/?")
+LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*)")
+# A file at the top of one of these says nothing about which feature it belongs to.
+BROAD = {"src", "app", "apps", "lib", "libs", "pkg", "packages", "internal", "cmd", "server", "client", "components"}
+
+
+def narrow(folder):
+    return "/" in folder and folder.rsplit("/", 1)[-1].lower() not in BROAD
+
+
+def owned_paths(plan):
+    out = set()
+    for head, rows in md_tables(plan, raw=True):
+        head = [h.strip(" *`") for h in head]
+        o = column(head, "owned")
+        if head[:1] != ["id"] or o is None:
+            continue
+        for _, row in rows:
+            cell = row[o] if len(row) > o else ""
+            for p in BACKTICKED.findall(cell) or cell.split(","):
+                m = SPEC_PATH.search(p)
+                if m and not is_test(m.group(0)):
+                    out.add(m.group(0))
+    return out
+
+
+def touches(named, owned):
+    """Does a path the spec names fall on, around or beside a file the plan owns?"""
+    n, o = named.rstrip("/"), owned.rstrip("/")
+    if n == o or (narrow(n) and o.startswith(n + "/")):
+        return True
+    folder = o if owned.endswith("/") or not ext(o) else os.path.dirname(o)
+    return narrow(folder) and (n == folder or n.startswith(folder + "/"))
+
+
+def spec_entries(path):
+    """[(line, words, paths)] for each table row and list item outside code fences that names a path."""
+    with open(path, errors="replace") as fh:
+        lines = fh.read().splitlines()
+    out, fenced = [], False
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        if fenced:
+            continue
+        item, words = LIST_ITEM.match(line), None
+        if line.lstrip().startswith("|"):
+            below = lines[i + 1].strip() if i + 1 < len(lines) else ""
+            if not re.match(r"^\|?\s*:?-{2,}", below):  # not a header
+                cells = [c.strip() for c in line.strip().strip("|").split("|")]
+                words = max(cells, key=lambda c: len(SPEC_PATH.sub("", c)))
+        elif item:
+            words = item.group(1)
+        paths = SPEC_PATH.findall(line) if words else []
+        if paths:
+            out.append((i + 1, words, paths))
+    return out
+
+
+def plain(text):
+    return " ".join(re.sub(r"[*_`|\"\u201c\u201d\\]", " ", text).split()).lower()
+
+
+def cmd_trace(a):
+    try:
+        with open(a.plan, errors="replace") as fh:
+            plan_lines = fh.read().splitlines()
+        specs = [(s, spec_entries(s)) for s in a.specs]
+    except OSError as e:
+        sys.stderr.write("trace: can't read %s: %s\n" % (e.filename, e.strerror))
+        return 2
+    owned = owned_paths(a.plan)
+    if not owned:
+        sys.stderr.write("trace: %s has no task table (first column ID, with an Owned files column) that names a path\n"
+                         % a.plan)
+        return 2
+    rows, fenced = [], False
+    for line in plan_lines:
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        elif not fenced and line.lstrip().startswith("|"):
+            rows.append(line)
+    table, quoted = "\n".join(rows), "\n".join(plain(r) for r in rows)
+    status = 0
+    for spec, entries in specs:
+        mine = [(ln, words) for ln, words, paths in entries if any(touches(p, o) for p in paths for o in owned)]
+        cited = set()
+        # spec.md:440 or spec.md:440, 452. A range (440-454) isn't a row per entry, so it doesn't count.
+        for m in re.finditer(re.escape(os.path.basename(spec)) + r":(\d+(?:\s*,\s*\d+)*)(?!\d|\s*[-\u2013]\s*\d)", table):
+            cited |= {int(n) for n in re.findall(r"\d+", m.group(1))}
+        left = [(ln, words) for ln, words in mine if ln not in cited and plain(words)[:80] not in quoted]
+        print("trace: %s: %d entries name a path this plan owns or sits beside, %d with no row in the plan"
+              % (spec, len(mine), len(left)))
+        if not entries:
+            print("  no table row or list item in it names a path, so trace its requirements by reading it")
+        for ln, words in left:
+            status = 1
+            print("  UNTRACED %s:%d  %s" % (spec, ln, words[:140]))
+    return status
+
+
 # ---------------------------------------------------------------- cli
 
 def main(argv=None):
@@ -1348,6 +1494,11 @@ def main(argv=None):
     r.add_argument("--task", required=True, help="the task id, as the plan's task table writes it")
     r.add_argument("brief", help="the brief, saved as a file before it is sent")
     r.set_defaults(func=cmd_brief)
+
+    t = sub.add_parser("trace", help="spec rows about files the plan owns that no plan row cites or quotes")
+    t.add_argument("--plan", required=True, help="the plan file")
+    t.add_argument("specs", nargs="+", help="the spec files the plan is built on, in this repo or another")
+    t.set_defaults(func=cmd_trace)
 
     a = p.parse_args(argv)
     return a.func(a)
