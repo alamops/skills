@@ -956,7 +956,7 @@ def worktree_tree(top):
     with tempfile.TemporaryDirectory() as tmp:
         tmp_idx = os.path.join(tmp, "index")
         if os.path.exists(idx):
-            shutil.copyfile(idx, tmp_idx)
+            shutil.copy2(idx, tmp_idx)  # keep its mtime: git needs it to spot an edit made in the same second
         env = dict(os.environ, GIT_INDEX_FILE=tmp_idx)
         out = ""
         for args in (["add", "-A"], ["write-tree"]):

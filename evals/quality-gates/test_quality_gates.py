@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -546,9 +547,34 @@ def ledger_edges(failures):
     return 2
 
 
+def same_second_edit(failures):
+    """git compares whole seconds, so an edit that keeps a file's size, made in the second it was staged, is only
+    seen while the index keeps its own timestamp. barrier hashes a copy of the index, which has to keep it too."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, plan = os.path.join(tmp, "shop"), os.path.join(tmp, "plan.md")
+        os.makedirs(repo)
+        with open(plan, "w") as fh:
+            fh.write("| Wave | Barrier command |\n| --- | --- |\n| 1 | `true` |\n")
+        run(["git", "init", "-q", "-b", "main"], cwd=repo)
+        time.sleep(1 - time.time() % 1)  # stage and edit inside one second
+        for text in ("1\n", "2\n"):
+            with open(os.path.join(repo, "a.ts"), "w") as fh:
+                fh.write(text)
+            if text == "1\n":
+                run(["git", "add", "-A"], cwd=repo)
+        time.sleep(1.1)
+        b = run([sys.executable, SCRIPT, "barrier", "--plan", plan, "--wave", "1", "--", "true"], cwd=repo)
+        run(["git", "add", "-A"], cwd=repo)
+        tree = run(["git", "write-tree"], cwd=repo).stdout.strip()
+        if not tree or "on tree %s" % tree[:12] not in b.stdout:
+            failures.append("barrier hashed a stale tree after a same-second edit, expected %s:\n%s" % (tree[:12], b.stdout))
+    return 1
+
+
 def main():
     failures = []
-    gate_checks = barrier_and_brief(failures) + barrier_edges(failures) + ledger_edges(failures) + trace_notes_and_reviews(failures)
+    gate_checks = barrier_and_brief(failures) + barrier_edges(failures) + ledger_edges(failures) + trace_notes_and_reviews(failures) \
+        + same_second_edit(failures)
     with tempfile.TemporaryDirectory() as tmp:
         repo = os.path.join(tmp, "fixture")
         os.mkdir(repo)
