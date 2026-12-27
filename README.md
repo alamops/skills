@@ -460,7 +460,7 @@ Skipping step 1 is possible (`rpg-persona` will ask you to define the persona in
 │   ├── sync_shared_scripts.py  # keeps shared scripts and references identical across the skills that bundle them
 │   ├── validate_skills.py      # checks every SKILL.md against the spec and Claude's loaders
 │   └── skill_security_scan.py  # runs Snyk Agent Scan and fails where skills.sh would show FAIL
-├── .github/workflows/     # CI: skills-validate.yml on every PR, skills-security.yml when skills change
+├── .github/workflows/     # CI: skills-validate.yml on every PR
 ├── LICENSE
 └── README.md
 ```
@@ -469,7 +469,7 @@ A single umbrella plugin (`alamops-skills`) bundles every folder under `skills/`
 
 ### Checks
 
-CI runs two workflows. Run the same checks locally before pushing:
+CI validates the skills on every pull request. Run the same checks locally before pushing:
 
 ```sh
 pip install pyyaml skills-ref
@@ -477,14 +477,18 @@ python3 tools/validate_skills.py                 # SKILL.md format: frontmatter,
 for d in skills/*/; do agentskills validate "$d"; done   # the Agent Skills reference validator
 python3 tools/sync_shared_scripts.py --check     # shared files identical across skills
 python3 evals/quality-gates/test_quality_gates.py
+```
 
-pip install snyk-agent-scan==0.7.2               # Python 3.10+, same version as CI
+The security scan isn't part of CI, because Snyk's free daily limit kept running out. Run it by hand when you want the audit skills.sh shows on install:
+
+```sh
+pip install snyk-agent-scan==0.7.2               # Python 3.10+
 python3 tools/skill_security_scan.py --local-only   # text Snyk would flag as a secret; no token or quota
 read -s SNYK_TOKEN && export SNYK_TOKEN          # paste the token; keeps it out of shell history
 python3 tools/skill_security_scan.py             # the audit skills.sh shows on install
 ```
 
-The security scan fails on what skills.sh marks FAIL: prompt injection, suspicious URLs, malicious code, secrets, insecure credential handling or unverifiable dependencies at any score, and anything else scored High (600+). Medium risks show as warnings on the pull request. Low risks, such as reading PR text in `code-review`, pass on skills.sh, so they're listed in the job summary as notes and not annotated. If Snyk's free-tier daily limit is used up, the check fails as NOT SCANNED, so green always means scanned; re-run it after the limit resets. Pull requests from forks are the exception: they get no token, so only the secret check runs. The secret check never needs a token or quota, because it runs the scanner's own redaction locally; it also flags long identifiers that only look like secrets, so reword those. The workflow needs a `SNYK_TOKEN` repository secret, from [app.snyk.io/account](https://app.snyk.io/account), and sends each skill's files to Snyk for analysis.
+It fails on what skills.sh marks FAIL: prompt injection, suspicious URLs, malicious code, secrets, insecure credential handling or unverifiable dependencies at any score, and anything else scored High (600+). Medium and low risks are printed without failing the run. If the daily limit is used up, it fails as NOT SCANNED, so a pass always means scanned. The secret check needs no token or quota, because it runs the scanner's own redaction locally; it also flags long identifiers that only look like secrets, so reword those. The full scan needs a token from [app.snyk.io/account](https://app.snyk.io/account), and sends each skill's files to Snyk for analysis.
 
 ## License
 
