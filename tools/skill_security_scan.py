@@ -3,7 +3,7 @@
 
 skills.sh shows Snyk's verdict on every published skill: PASS, WARN (medium
 risks) or FAIL (high or critical). This script runs the same scanner and
-applies the same split, so a pull request sees the verdict before users do.
+applies the same split, so you can see the verdict before users do.
 
   python3 tools/skill_security_scan.py                  # scan skills/ (needs SNYK_TOKEN)
   python3 tools/skill_security_scan.py --local-only     # only the secret check: no token, no quota
@@ -34,7 +34,7 @@ as a note, with no annotation. Exit 2 means the scan couldn't run at all
 
 Snyk's free-tier daily usage limit also fails the run, with a NOT SCANNED
 verdict, so green always means scanned. It says nothing about the skills: re-run
-the job after the limit resets.
+it after the limit resets.
 
 Needs `pip install snyk-agent-scan` (Python 3.10+) and a SNYK_TOKEN from
 https://app.snyk.io/account. The scanner sends each skill's files to Snyk's
@@ -95,7 +95,7 @@ SCANNER = "snyk-agent-scan"
 SKILLS_DIR = ROOT / "skills"
 SECRET_MARKER = "**REDACTED_SECRET_"
 QUOTA_MARKER = "daily usage limit reached"
-QUOTA_NOTE = ("Snyk's daily usage limit was reached, so these skills weren't scanned. Re-run this job "
+QUOTA_NOTE = ("Snyk's daily usage limit was reached, so these skills weren't scanned. Run it again "
               "after the limit resets. This isn't a finding about the skills.")
 
 

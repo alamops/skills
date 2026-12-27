@@ -130,7 +130,9 @@ Walk every changed file and check each of the following.
 - **CI.** Pin actions to SHAs and set an explicit `permissions:` block.
 - **Cross-repo order.** Spell out the merge and apply order.
 
-If an earlier round already found a problem in the same mechanism, at should-fix or worse, don't ask for one more case: ask for the rule in one sentence, every site or cell from a grep, and a test generated from that list.
+If an earlier round already found a problem in the same mechanism, at should-fix or worse, don't ask for one more case: ask for the rule in one sentence, every site or cell from a grep, and a test generated from that list. Take the axes of that list from the format's grammar or the state machine, not from the cases found so far.
+
+On a re-review, give each new finding an origin: the build, fix round N, or partial of an earlier ID. Score a finding *fixed* only after running its scenario or its test at the new head; reading the diff isn't enough. If all that's left is about records (docs, the plan, comments, the PR text), list the exact edits and approve on condition they're made.
 
 If any part of your review didn't finish, say *partial* at the top and name what went unread.
 

@@ -20,6 +20,8 @@ When the change runs on a device or in a browser, list the contexts it runs in (
 - Shared hooks, gates and dialogs
 - Session state and sign-out
 - Caches, throttles and remounts
+- Lists, pages and typed input
+- Accessibility
 - Navigation and deep links
 - Code no local run reaches
 
@@ -61,6 +63,19 @@ Calls made on a lifecycle change are where the OS says no: going to the backgrou
 
 - **Per-instance state resets on remount.** A reuse window, throttle or cache kept in a hook's `useRef` or component state starts over every time the component remounts: a tab switch, a list recycle, navigating back. If it's meant to save requests across screens, it has to live at module or store scope, keyed by the resource.
 - **Stale closures.** A callback captured at mount reads the props and state from that render. A long-lived listener (an AppState handler, a realtime callback) that reads them later acts on old values.
+
+## Lists, pages and typed input
+
+- **A write that misses a cache.** Grep every query key and store that can hold the record (filters, sorts, pages, counts, search, detail views), and check each create, edit, delete and reorder against all of them. Scenario: an order is deleted from the open list and still shows in search.
+- **A read that lands after the write.** A refetch or a next-page load that started first puts the old rows back. Check in the library's source what loading a page writes: many write back every page they started from.
+- **Offsets after a delete or insert.** The next page skips a row or repeats one. A write that changes the sort field leaves the row in the wrong place.
+- **Typed text kept twice.** A field holds its own draft while the form or its saver holds another. Walk every way out of every editable field: blur, Escape, Return, a click elsewhere, the page hidden, the container closing, a newer copy arriving, sign-out. The small fields are where text gets lost.
+
+## Accessibility
+
+- **Keyboard and focus.** Everything a pointer can do works from the keyboard, focus is visible, and it has a stated destination when a layer closes or the focused element goes away.
+- **Names, contrast and announcements.** Accessible names contain the visible text, contrast holds in every state and theme, scrolling regions take focus, and toasts and save errors are announced.
+- **Each open layer.** A scan or screenshot of every screen never opens the dialogs, menus and pickers. Ask for a case per layer.
 
 ## Navigation and deep links
 

@@ -31,7 +31,7 @@ Phase 3 of `implement` saves the plan to `docs/plans/<feature-slug>.md` with thi
    checkable scenarios (given/when/then — failure states and sequences included, each
    with how it's proven; a multi-input decision written out as rows; what yes, no and
    unknown each do for any check that rests on a lookup), **risk** tags (trust / data /
-   external / concurrency / state / platform / migration / infra / tests / none — they
+   external / concurrency / state / platform / cache / format / a11y / migration / infra / tests / none — they
    pick each agent's build rules and which waves get reviewed), and **wired by** — the
    production entry point that reaches this code, or the task ID that wires it in. A
    task whose code nothing in production reaches isn't a task, it's remainder. One table:
@@ -62,7 +62,7 @@ Phase 3 of `implement` saves the plan to `docs/plans/<feature-slug>.md` with thi
    Case ledger: one row per planned e2e, integration and live case (table-driven unit
    cases share one), starting as "not done", filled in with the test name or live
    result as it lands.
-   A task tagged state, concurrency or external owns the unit tests for its own
+   A task tagged state, concurrency, external, cache or format owns the unit tests for its own
    acceptance rows, in its own wave; the test tasks here add the other layers.
 ## 6. Execution waves  (which tasks run in parallel; owner checkpoints between waves,
    such as screenshots or a device check, and that under --auto each is recorded as
@@ -110,6 +110,12 @@ Phase 3 of `implement` saves the plan to `docs/plans/<feature-slug>.md` with thi
    the answer (each success, each refusal, none) in full, then where the person is and what
    a refetch or another device did to the list, once per question state → focus, message,
    page and row. Rows only where the outcome differs; past about 20, simplify the design.
+   Cache maps: one per kind of record the client keeps in lists, pages, counts or detail
+   views — each write × each cache that holds it (from a grep) × a read in flight, paused
+   or loading the next page → cancel, ignore or refetch; paging and sort position after.
+   Editable fields: the one place each field's unsaved text lives, and what each way out
+   does with it (blur, Escape, Return, a click elsewhere, page hidden, container closed, a
+   newer copy, sign-out). Small fields too.
    Never/always rules: every site from a grep × every cause that reaches it (the user, the
    app's own follow-through, a refetch, another device, a timer, sign-out, a route change).
    Reference rows: when the repo names a reference app for what the spec leaves open, one

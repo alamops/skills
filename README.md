@@ -272,12 +272,12 @@ Delivery runs accept **modifier flags**, combinable with each other and the task
 **Done means wired, and claims match evidence.** A unit that's written and unit-tested but never reached by a production entry point isn't done. Each plan task names what wires it in (*wired by*), and each success criterion names the production path that produces it. Phase 4 ends with a **wiring audit**: every new export traced to a caller, plus config keys with no reader and production stubs. The plan also names its **invariants** (who may trigger each privileged action, one writer per state, what an approval binds to) and the single place each is enforced, so new paths route through it instead of re-implementing it. The contract lives in the repo: a spec cited from someone's machine or a chat link is saved under `docs/specs/` and committed unamended before any code, and later amendments go to a human to approve. The report, PR body and any generated summary are written last, from the final run and the final head. **Prevention, not just detection.** Every coding brief carries three things.
 
 - **The plan's invariants and runtime shape**, pasted verbatim.
-- **The [build rules](./skills/implement/references/build-rules.md) for what the task touches.** These are the review's checklists turned into rules for writing code. They're picked by the task's risk tags: trust, data, external, concurrency, state, platform, migration, infra or tests.
+- **The [build rules](./skills/implement/references/build-rules.md) for what the task touches.** These are the review's checklists turned into rules for writing code. They're picked by the task's risk tags: trust, data, external, concurrency, state, platform, cache, format, a11y, migration, infra or tests.
 - **A self-check the agent runs before reporting.** It re-reads its own diff, walks each flow end to end (failure states and command sequences included), runs `quality_gates.py` on its own files with `--paths`, runs the narrowest typecheck and tests, and gives evidence per acceptance scenario.
 
 The orchestrator then reads each task's diff against its acceptance instead of trusting the summary. It reviews any wave holding a risky task before the next wave builds on it. And it refuses off-plan "passes" until they're written into the plan.
 
-**Findings and decisions close in a ledger.** Every reviewer finding goes into `docs/plans/<slug>-findings.md` in the reviewer's words, one row per path, and the fixing agent gets the rows rather than a summary. The plan ends with a row per pinned decision. `quality_gates.py ledger` lists what's still open, or marked fixed without proof or a second reader, and names each mechanism that had a must-fix in more than one review, and each family with should-fix or worse findings in more than one. Each barrier runs through `quality_gates.py barrier`, which records the command, exit code and working-tree hash in the plan, and `ledger` flags a wave commit holding changes no passing barrier ran on, or a wave over 500 lines with no reviewer. `quality_gates.py brief` checks every brief, in every wave, for the build rules, owned files, the plan's invariants and the self-check before it's sent. `quality_gates.py trace` lists the spec's rows about files the plan owns that no plan row covers. A plan with delivery slices closes each one, reviewed and fully tested, before the next starts.
+**Findings and decisions close in a ledger.** Every reviewer finding goes into `docs/plans/<slug>-findings.md` in the reviewer's words, one row per path, and the fixing agent gets the rows rather than a summary. The plan ends with a row per pinned decision. `quality_gates.py ledger` lists what's still open, or marked fixed without proof or a second reader, and names each mechanism that had a must-fix in more than one review, and each family with should-fix or worse findings in more than one. A mechanism with repeated must-fixes keeps the ledger open until a design that answers all of them is recorded. Each barrier runs through `quality_gates.py barrier`, which records the command, exit code and working-tree hash in the plan, and `ledger` flags a wave commit holding changes no passing barrier ran on, or a wave over 500 lines with no reviewer. `quality_gates.py brief` checks every brief, in every wave, for the build rules, owned files, the plan's invariants and the self-check before it's sent. `quality_gates.py trace` lists the spec's rows about files the plan owns that no plan row covers, and with `--cites` each sentence of a cited item that none quotes. A plan with delivery slices closes each one, reviewed and fully tested, before the next starts.
 
 Runs that answer an outside review follow the same rules and keep one finding ledger across rounds, written before any edit, with a row for every site the class grep finds. A mechanism that already had a must-fix gets a simpler design or an owner decision instead of another patch, and one with should-fix or worse findings in earlier rounds gets its rule written down and a test of every site. A fix to a parser, formatter or text transform comes with a **grid diff** of old and new output over every cell. A fix to a sync, queue, budget or clock is run forward over 100 simulated runs or more, and an agent that wrote none of the fix tries to break it. Each finding gets a regression test observed red *for the bug*, every path into the guarded action is re-traced including the ones the fix adds, every reader of a state the fix changed is checked, a **gate table** lists every step between the raw input and a new refusal, inputs that worked before it are re-run, no test is deleted without its replacement, the full gate runs after the last edit, and each finding's status is honestly *fixed*, *partial* or *not fixed*.
 
@@ -460,7 +460,7 @@ Skipping step 1 is possible (`rpg-persona` will ask you to define the persona in
 │   ├── sync_shared_scripts.py  # keeps shared scripts and references identical across the skills that bundle them
 │   ├── validate_skills.py      # checks every SKILL.md against the spec and Claude's loaders
 │   └── skill_security_scan.py  # runs Snyk Agent Scan and fails where skills.sh would show FAIL
-├── .github/workflows/     # CI: skills-validate.yml on every PR, skills-security.yml when skills change
+├── .github/workflows/     # CI: skills-validate.yml on every PR
 ├── LICENSE
 └── README.md
 ```
@@ -469,7 +469,7 @@ A single umbrella plugin (`alamops-skills`) bundles every folder under `skills/`
 
 ### Checks
 
-CI runs two workflows. Run the same checks locally before pushing:
+CI validates the skills on every pull request. Run the same checks locally before pushing:
 
 ```sh
 pip install pyyaml skills-ref
@@ -477,14 +477,18 @@ python3 tools/validate_skills.py                 # SKILL.md format: frontmatter,
 for d in skills/*/; do agentskills validate "$d"; done   # the Agent Skills reference validator
 python3 tools/sync_shared_scripts.py --check     # shared files identical across skills
 python3 evals/quality-gates/test_quality_gates.py
+```
 
-pip install snyk-agent-scan==0.7.2               # Python 3.10+, same version as CI
+The security scan isn't part of CI, because Snyk's free daily limit kept running out. Run it by hand when you want the audit skills.sh shows on install:
+
+```sh
+pip install snyk-agent-scan==0.7.2               # Python 3.10+
 python3 tools/skill_security_scan.py --local-only   # text Snyk would flag as a secret; no token or quota
 read -s SNYK_TOKEN && export SNYK_TOKEN          # paste the token; keeps it out of shell history
 python3 tools/skill_security_scan.py             # the audit skills.sh shows on install
 ```
 
-The security scan fails on what skills.sh marks FAIL: prompt injection, suspicious URLs, malicious code, secrets, insecure credential handling or unverifiable dependencies at any score, and anything else scored High (600+). Medium risks show as warnings on the pull request. Low risks, such as reading PR text in `code-review`, pass on skills.sh, so they're listed in the job summary as notes and not annotated. If Snyk's free-tier daily limit is used up, the check fails as NOT SCANNED, so green always means scanned; re-run it after the limit resets. Pull requests from forks are the exception: they get no token, so only the secret check runs. The secret check never needs a token or quota, because it runs the scanner's own redaction locally; it also flags long identifiers that only look like secrets, so reword those. The workflow needs a `SNYK_TOKEN` repository secret, from [app.snyk.io/account](https://app.snyk.io/account), and sends each skill's files to Snyk for analysis.
+It fails on what skills.sh marks FAIL: prompt injection, suspicious URLs, malicious code, secrets, insecure credential handling or unverifiable dependencies at any score, and anything else scored High (600+). Medium and low risks are printed without failing the run. If the daily limit is used up, it fails as NOT SCANNED, so a pass always means scanned. The secret check needs no token or quota, because it runs the scanner's own redaction locally; it also flags long identifiers that only look like secrets, so reword those. The full scan needs a token from [app.snyk.io/account](https://app.snyk.io/account), and sends each skill's files to Snyk for analysis.
 
 ## License
 
