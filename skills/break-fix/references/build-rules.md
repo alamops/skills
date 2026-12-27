@@ -16,7 +16,10 @@ When a rule conflicts with the repo's own written conventions (CLAUDE.md, lesson
 - Work that runs again and again (`external`, `concurrency`, `state`)
 - State and lifecycles (`state`)
 - Caches, time and ordering (`data`, `concurrency`)
+- Lists and caches on a client (`cache`)
+- Formats and serializers (`format`)
 - Client apps, platforms and lifecycles (`platform`)
+- Accessibility (`a11y`)
 - Files, paths and sizes (`trust`)
 - Secrets, logs and errors (`trust`)
 - Migrations and schema (`migration`)
@@ -47,6 +50,8 @@ When a rule conflicts with the repo's own written conventions (CLAUDE.md, lesson
 - **The written spec beats the nearest sibling.** When existing code does something differently from the spec or the product docs it cites (a date format, where a row navigates), build what the spec says, and report the sibling. Never edit the spec or contract to match your code. A change to it is the owner's, proposed on its own and marked unapproved. When your code has to depart from the spec, report the departure: a line in a README or a comment ("for now", "pending design") isn't somewhere the owner looks.
 - **A wire contract lives in the type.** A field that must not reach a strict response schema or another service is left out of the exported type (`Omit<…>`), not only stripped at runtime, and a test through the real route or API wrapper shows it absent. A destructure the compiler doesn't check fails as a 500 in production.
 - **A rule you discover applies everywhere.** When you find a rule the code must follow (a call that has to come before every channel join, a header every request needs), check every site in your files, ported code included, and report the rule so the coordinator can sweep the rest. A rule fixed at the one site you were looking at is still broken everywhere else.
+- **Every loop over input has a bound.** A scan, a regex with nested repeats, a retry, and any "repeat until it stops changing" loop get a written limit, and a test that times the worst input at the largest size the feature accepts. A timing test on a small input proves nothing.
+- **A known limit is recorded once.** A case you deliberately leave unhandled goes in one place, best a table a test reads, and every doc links there. The same fact copied into a README, a plan and a comment turns into findings about which copy is stale.
 - **Stop only what you started**, by the PID, port or session you recorded. Never by name or pattern: `pkill -f "bun test"` also kills the user's run and every other agent's.
 - **Stay on the plan.** Work outside your task's scope, even something that obviously needs doing, is reported back, not built. Unplanned "passes" are how a reviewable change turns into an unreviewable one.
 
@@ -158,6 +163,8 @@ A reminder job that emails overdue customers, 50 a run, oldest invoice first, pa
 - **Every command works after every other command on the same version.** For example, skip then run, or run then re-run. Write the sequence down and handle it.
 - **Options and arguments are honored or rejected**, never accepted and ignored.
 - **Allocators respect expiry columns**, so leaked holds come back.
+- **A value someone is typing has one owner.** Text that's typed and not saved lives in one place, and every other component draws from it. A field with its own draft beside a form that keeps another loses one of them.
+- **Every field has every exit.** For each field that can be edited, list the ways out: blur, Escape, Return, a click elsewhere, the page being hidden or closed, the container closing, a newer copy arriving, sign-out. Say what each does with unsaved input, and test it. The main field usually gets this and the small one beside it doesn't.
 
 ## Caches, time and ordering (`data`, `concurrency`)
 
@@ -168,6 +175,26 @@ A reminder job that emails overdue customers, 50 a run, oldest invoice first, pa
 - **Every `order by` on a non-unique column gets a unique tiebreaker.**
 - **Prune what grows**: caches, temp directories, mirrors, logs.
 - **No request per row on a list with no cap.** Read the list caches the sibling rows already use, paging while a row is missing. One fetch per visible row, refetched on a timer, grows with every row the user adds.
+
+## Lists and caches on a client (`cache`)
+
+- **Know every cache that holds the object.** Before you write a create, edit, delete or reorder, grep the query keys and stores that can hold the record (each filter, sort, page, detail view, count and search). Use the plan's cache map if it has one. A write that updates the list on screen and misses another shows the old record there.
+- **A write meets reads already in flight.** A read that started before the write can land after it and put the old rows back. That includes loading the next page: many libraries write back the pages they started from. For each write, say whether it cancels those reads, ignores their result or refetches, and test it with a read held open.
+- **Deleting or inserting shifts the pages.** With offset paging, a removed row makes the next page skip one, and an added row repeats one. Page by cursor, or correct the offset and dedupe by id.
+- **A write can move a row.** When it changes the field the list sorts or filters by, the row belongs somewhere else, or nowhere.
+
+## Formats and serializers (`format`)
+
+This covers code that writes stored text or data that something reads back: this app, another client, an older version, another program. A hand-written serializer passes every sample its author thought of, and then breaks on the next combination.
+
+- **Use the implementation that exists.** If another client or a library already reads and writes this format, call it or port it as it is. A second implementation has to be corrected one difference at a time, for as long as both exist. If you can't reuse it, report that before you write your own: it's the owner's choice.
+- **Build the grid from the grammar, not from samples.** List every construct the format's spec defines, and cross them with where they can sit: the start and end of a line, inside another construct, next to one, after a break, nested, empty. Generate that grid as a test.
+- **Saving is a fixed point.** `save(load(x)) == x` for everything this code wrote, and saving twice gives the same bytes. Opening and closing a record nobody edited changes nothing.
+- **Every reader agrees.** Run the output through each other reader of the format and compare what it understood, not only the text.
+- **Use a hostile alphabet.** Put in every character the format gives meaning to, its escape and entity forms, characters outside the basic plane (emoji), combining marks, no-break and other Unicode spaces, and empty and very long input.
+- **Take character classes from the grammar.** `\s`, `\w` and `trim()` match more than most formats mean by a space.
+- **Decide escapes on the text you write**, not node by node. Whether a character needs escaping depends on what ends up beside it on the line.
+- **Compare each change with the last reviewed version.** Run the old and the new code over the whole grid, plus a set of real stored records if the repo has one. List every output that changed. Each is what the fix was for, or a regression, even if the reported case now passes.
 
 ## Client apps, platforms and lifecycles (`platform`)
 
@@ -180,6 +207,18 @@ The operating system, browser or runtime has rules the code can't see, and they 
 - **Navigation parameters are honored in every state.** A deep link or route param that names a tab, item or mode this state doesn't have lands on a stated fallback, on a warm start and a cold one.
 - **An accessibility label says what the row shows.** A void, deleted, done or disabled state goes in the label, not only in the styling. A screen reader hears the label, so a voided record read out by its bare name sounds active.
 - **Code no local run reaches is unverified.** That covers a path behind a build flag no test turns on, and one that only runs on a device. Give it a unit test that makes the mocked platform call fail the way the platform does, for example throw when the app state is `background`. Then name it in your report as needing a device check.
+- **A heavy module loads where it's used.** Importing a chart library, a PDF viewer or a barrel that re-exports one from the root layout puts it in everyone's first download. When you add a dependency or import from a barrel near the entry point, build before and after, and report both sizes of the entry chunk.
+
+## Accessibility (`a11y`)
+
+For any task that draws interface. Check it in the real browser or on the device, in each state, not only on the page at rest.
+
+- **The keyboard reaches and operates everything a pointer does.** Focus is visible on each control. A region that scrolls can be scrolled from the keyboard.
+- **Focus has a destination.** Opening a layer moves focus into it, and closing it returns focus to what opened it. When the focused element is deleted, hidden or disabled, name where focus goes. It never falls back to the page body.
+- **Names match what's shown.** A control's accessible name contains its visible text, icon-only controls have a name, and state (selected, expanded, invalid, busy) is exposed rather than only styled.
+- **Contrast holds in every state**: rest, hover, focus, selected, disabled text people still need to read, placeholder and error, in each theme.
+- **What appears away from focus is announced**: a toast, a save error, a result count.
+- **Scans run once per open layer.** Dialog, sheet, menu, popover, picker and toolbar each get their own automated scan and screenshot case. A scan of "every screen" never opens them.
 
 ## Files, paths and sizes (`trust`)
 
@@ -230,7 +269,9 @@ The operating system, browser or runtime has rules the code can't see, and they 
 - **Use a value the bug gets wrong.** Name the wrong result the bug would give, and check your input would show it. A test that asks for the default size can't show that setting the size works.
 - **Wait for conditions, never sleep.** The suite passes run twice in a row.
 - **A test that can race runs until a race would show.** A new or changed test that starts a process or server, writes or deletes files, or depends on timers or async startup runs 25 times on its own before it's committed: one file, usually under a minute. 25 runs catch a test that fails 1 time in 9 with 95% odds, and a few green runs catch it less often than not. One failure is a defect to fix at its cause, never a retry. Report "0 of 25 failed".
-- **An absence check needs a positive control.** Before asserting that something didn't appear or wasn't written, wait for a signal that it would have happened by now: the response it depends on, or a sibling element rendered in the same pass. Sleep-then-assert-nothing passes on a slow machine whether or not the bug is there.
+- **An absence check needs a positive control.** Before asserting that something didn't appear or wasn't written, wait for a signal that it would have happened by now: the response it depends on, or a sibling element rendered in the same pass. Sleep-then-assert-nothing passes on a slow machine whether or not the bug is there. If the thing removes itself (a toast, a spinner), look for it while it would still be showing: a check that retries for longer than its lifetime passes after it has come and gone.
+- **Selection, pointer and layout run in a real browser.** A simulated DOM has no layout, and its selection and pointer events aren't the browser's.
+- **A warning is a failure.** A duplicate key, an update outside the test's act, an unhandled rejection: fix the cause when your change prints one. If the repo's test setup can fail on them, turn that on for the files you own.
 - **Own your rows, and the ones the app writes for you.** Touch only rows the test created. That includes what the app writes because of the test: a helper that grants a permission, signs in a shared user or turns a feature on also owns the uploads, syncs and background writes that follow. Block them, point them at data the test owns, or clean them up. Otherwise they leak into another test running in parallel.
 - **Test a decision table row by row.** When the outcome depends on several inputs (consent × permission × can-ask-again), list the rows and test each one with the other inputs set so that a wrongly ordered rule would fire. A fixture where an earlier rule can't match proves nothing about the order.
 - **Pin the environment the code reads.** A test sets HOME and every config directory the code reads (`XDG_CONFIG_HOME`, a tool's own `*_HOME`) to a temp directory it owns. Otherwise it reads, or writes, the developer's own config, and its result depends on whose machine runs it.

@@ -547,6 +547,93 @@ def ledger_edges(failures):
     return 2
 
 
+DESIGN_LEDGER = """# Findings
+
+| ID | Severity | Origin | Mechanism | Path and scenario | Proof | Read by | State |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| R1-M1 | must-fix | build | price format | `1,000` reads as 1 | red before | R2 | fixed |
+| R2-M1a | must-fix | fix round 1 | price format | `1.000` reads as 1 | red before | R3 | fixed |
+| R2-S1 | should-fix | build | receipts | two totals | red before | R3 | fixed |
+| R2-N1 | note | build | price format | a space is dropped | | | accepted: coordinator, rare |
+| R2-N2 | note | build | receipts | wording | | | accepted: coordinator, rare |
+"""
+CITED_SPEC = """# Shop spec
+
+| Id | Rule |
+| --- | --- |
+| S4 | A refused card keeps the cart. The message names the card. |
+| S40 | Another rule nobody cited here. |
+
+- **S9**: Totals update while typing.
+  The old total stays until the
+  new one lands.
+
+## 7.2 Keyboard
+
+Return places the order. Escape closes the sheet; focus goes back to the button.
+
+## 7.3 Print
+
+Receipts print in black and white.
+"""
+
+
+def designs_cites_and_logs(failures):
+    """A repeated must-fix needs a design row; trace --cites wants every sentence quoted; suite --log reads warnings;
+    brief wants the platform tag on a task that calls page-lifecycle APIs."""
+    with tempfile.TemporaryDirectory() as tmp:
+        def write(name, text):
+            path = os.path.join(tmp, name)
+            with open(path, "w") as fh:
+                fh.write(text)
+            return path
+
+        def expect(label, got, code, must=(), must_not=()):
+            bad = [m for m in must if m not in got.stdout] + ["not " + m for m in must_not if m in got.stdout]
+            if got.returncode != code or bad:
+                failures.append("%s: exit %d, wanted %d, %s:\n%s" % (label, got.returncode, code, bad, got.stdout + got.stderr))
+
+        def ledger(text):
+            return run([sys.executable, SCRIPT, "ledger", "--repo", tmp, write("f.md", text)])
+
+        expect("repeat with no design", ledger(DESIGN_LEDGER), 1,
+               ["price format: no design row answers R1-M1, R2-M1", "R2-N1: accepted as a note", "R1: 0 of 1", "R2: 1 of 2"],
+               ["R2-N2:"])
+        settled = DESIGN_LEDGER.replace("| note | build | price", "| note | build | labels")
+        table = "\n| Mechanism | Answers | Design | Chosen by |\n| --- | --- | --- | --- |\n| price format | %s | %s | owner |\n"
+        expect("design for one of two", ledger(settled + table % ("R1-M1", "one parser")), 1, ["no design row answers R2-M1"])
+        expect("design row left empty", ledger(settled + table % ("R1-M1, R2-M1a", "")), 1, ["no design row"])
+        expect("design for both", ledger(settled + table % ("R1-M1, R2-M1a", "one parser")), 0, ["ok:"], ["no design row"])
+
+        spec = write("shop-spec.md", CITED_SPEC)
+        plan = ("| ID | Goal | Owned files | Risk |\n| --- | --- | --- | --- |\n| T1 | x | `src/shop/cart.ts` | state |\n\n"
+                "| Decision | Task |\n| --- | --- |\n| \"A refused card keeps the cart\" | T1 |\n"
+                "| \"The old total stays until the new one lands.\" | T1 |\n| shop-spec.md:5 | T1 |\n")
+        cites = ["trace", "--cites", "S4,S9", "--cites", "7.2", "--plan", write("plan.md", plan), spec]
+        expect("trace --cites", run([sys.executable, SCRIPT] + cites), 1,
+               ["shop-spec.md:5  The message names", "shop-spec.md:8  Totals update", "Return places", "Escape closes", "focus goes"],
+               ["A refused card keeps", "The old total", "Another rule", "black and white", "NOT FOUND"])
+        write("plan.md", plan + "".join("| %s | T1 |\n" % q for q in (
+            "The message names the card", "Totals update while typing", "Return places the order", "Escape closes the sheet",
+            "focus goes back to the button")))
+        expect("trace --cites, all quoted", run([sys.executable, SCRIPT] + cites), 0)
+        expect("trace --cites, unknown id", run([sys.executable, SCRIPT, "trace", "--cites", "S77"] + cites[-3:]), 1, ["NOT FOUND S77"])
+
+        warn = "stderr | cart.test.tsx\n\x1b[31mEncountered two children with the same key, `%d`\x1b[0m\n"
+        clean = os.path.join(HERE, "reports", "clean-run.json")
+        log, old = write("run.log", warn % 7 + warn % 9 + "all good\n"), write("base.log", warn % 3)
+        expect("suite --log", run([sys.executable, SCRIPT, "suite", clean, "--log", log]), 1, ["[warnings]", "2x Encountered"], ["all good"])
+        expect("suite --baseline-log", run([sys.executable, SCRIPT, "suite", clean, "--log", log, "--baseline-log", old]), 0, ["ok:"])
+
+        os.makedirs(os.path.join(tmp, "src", "shop"))
+        write("src/shop/cart.ts", "addEventListener('pagehide', save)\n")
+        brief = [sys.executable, SCRIPT, "brief", "--repo", tmp, "--task", "T1", write("brief.md", "src/shop/cart.ts\n"), "--plan"]
+        expect("brief, untagged platform", run(brief + [write("plan.md", plan)]), 1, ["the task uses pagehide"])
+        expect("brief, tagged platform", run(brief + [write("plan.md", plan.replace("| state |", "| state, platform |"))]), 1,
+               [], ["the task uses"])
+    return 11
+
+
 def same_second_edit(failures):
     """git compares whole seconds, so an edit that keeps a file's size, made in the second it was staged, is only
     seen while the index keeps its own timestamp. barrier hashes a copy of the index, which has to keep it too."""
@@ -574,7 +661,7 @@ def same_second_edit(failures):
 def main():
     failures = []
     gate_checks = barrier_and_brief(failures) + barrier_edges(failures) + ledger_edges(failures) + trace_notes_and_reviews(failures) \
-        + same_second_edit(failures)
+        + same_second_edit(failures) + designs_cites_and_logs(failures)
     with tempfile.TemporaryDirectory() as tmp:
         repo = os.path.join(tmp, "fixture")
         os.mkdir(repo)

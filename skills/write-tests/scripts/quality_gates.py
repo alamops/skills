@@ -17,14 +17,19 @@ Subcommands
   suite    Reads JUnit XML and/or Jest/Vitest JSON reports and flags a green run that
            didn't really run: failures, skips, suites whose tests all took ~0 ms, a test
            count that dropped against a baseline report, and missing required env vars.
+           --log reads the run's saved output for warnings a green run hides (duplicate
+           keys, updates outside act, unhandled rejections); --baseline-log drops old ones.
   ledger   Reads the markdown ledgers a plan or fix round keeps and lists every row that
            isn't closed: findings still open, partial, or "fixed" with no proof or no second
            reader; pinned decisions or table rows with no code or test behind them; planned
            cases not done; waves whose planned barrier failed or never ran on its last run,
            whose commit holds changes the barrier didn't run on, or whose commits added
-           over 500 lines with no review; a Base SHA it can't use. Also names each
-           mechanism that had a must-fix in more than one review, and each one that had
-           should-fix or worse findings in more than one. --only barrier checks one kind.
+           over 500 lines with no review; a Base SHA it can't use. A mechanism with
+           must-fixes in more than one review stays open until a design table
+           (| Mechanism | Answers | Design | Chosen by |) names all of them, and a note
+           accepted beside a must-fix in its mechanism is open too. Also names each
+           mechanism with should-fix or worse findings in more than one review, and, from
+           an Origin column, how many each review's fixes made. --only barrier checks one kind.
   barrier  Runs one barrier command for a wave, records the command, exit code, last line
            and working-tree hash in the plan's barrier log, and exits 0 only when the last
            run of every command the plan's waves table names for that wave passed on this
@@ -33,10 +38,13 @@ Subcommands
   brief    Checks an agent's brief before it is sent: it names the build-rules file and
            the sections for the task's risk tags, lists the task's owned files, carries
            the plan's section 7 (its prose and every table row, except rows whose Task
-           column names only other tasks), and names the self-check.
+           column names only other tasks), and names the self-check. Flags a task that
+           calls page-lifecycle, history or clipboard APIs without the platform tag.
   trace    Lists the spec's table rows and list items that name a path the plan's tasks own
            (the file, its folder, or something beside it) and that no table row in the plan
            cites as <spec file>:<line> or quotes. Entries inside code fences aren't read.
+           --cites S4,S9 also lists each sentence of those spec rows, items or sections
+           that no plan table row quotes.
 
 Output is plain text grouped by check, with path:line anchors. These are LEADS, not
 verdicts: every hit needs a human or model to confirm it against the code. Heuristics are
@@ -624,6 +632,18 @@ def cmd_suite(a):
         problems += 1
         print("[missing-env] required for this run but unset: %s — layers that need them did not really run"
               % ", ".join(missing_env))
+    if a.log:
+        try:
+            old = run_warnings(a.baseline_log or [])
+            new = {k: v for k, v in run_warnings(a.log).items() if k not in old}
+        except OSError as e:
+            sys.stderr.write("suite: can't read %s: %s\n" % (e.filename, e.strerror))
+            return 2
+        if new:
+            problems += 1
+            print("[warnings] printed by a run that may still be green; each is a defect until it's explained")
+            for text, n in list(new.values())[:30]:
+                print("  %dx %s" % (n, text))
     if a.scan_tests:
         guards = scan_silent_guards(a.scan_tests)
         if guards:
@@ -632,8 +652,27 @@ def cmd_suite(a):
             for g in guards[:30]:
                 print("  " + g)
     if not problems:
-        print("ok: no failures, skips, near-zero suites, count drop, or missing env")
+        print("ok: no failures, skips, near-zero suites, count drop, %smissing env" % ("new warnings, or " if a.log else "or "))
     return 1 if problems else 0
+
+
+RUN_WARNING = re.compile(
+    r"two children with the same key|unique [\"'`]key[\"'`] prop|not wrapped in act\(|^\s*Warning: |\[Vue warn\]"
+    r"|unhandled\s*(promise\s*)?rejection|MaxListenersExceededWarning|was never awaited"
+    r"|did not exit one second after|worker process has failed to exit", re.I)
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def run_warnings(paths):
+    """{warning with its numbers blanked: [first text, count]} for the known warnings in saved run output."""
+    out = {}
+    for path in paths:
+        with open(path, errors="replace") as fh:
+            for line in fh:
+                text = ANSI.sub("", line).strip()
+                if RUN_WARNING.search(text):
+                    out.setdefault(re.sub(r"\d+", "#", text)[:160], [text[:160], 0])[1] += 1
+    return out
 
 
 SILENT_GUARD = HYGIENE[5]["re"]
@@ -757,9 +796,14 @@ def none_facts(path):
     return False
 
 
+def finding_id(word):
+    """R2-M1 for R2-M1a: R2-M1a and R2-M1b are two paths of one finding, and R2 is the review it came from."""
+    return re.sub(r"(?<=\d)[a-z]$", "", word.strip("*`.:,()"))
+
+
 def cmd_ledger(a):
     open_rows, seen, counts = [], defaultdict(list), defaultdict(int)
-    family = defaultdict(list)
+    family, answered, notes, origins = defaultdict(list), defaultdict(set), [], defaultdict(lambda: [0, 0])
     for path in a.files:
         try:
             tables = list(md_tables(path))
@@ -776,6 +820,12 @@ def cmd_ledger(a):
         for head, rows in tables:
             mech, state, built = column(head, "mechanism"), column(head, "state"), column(head, "built at")
             case, result = column(head, "case"), column(head, "test name", "result")
+            design, answers, origin = column(head, "design"), column(head, "answers"), column(head, "origin")
+            if None not in (mech, design, answers):
+                for _, row in rows:
+                    if len(row) > max(mech, design, answers) and row[design].lower() not in BLANK:
+                        answered[row[mech].lower()] |= {finding_id(w) for w in re.split(r"[\s,;]+", row[answers]) if w}
+                continue
             findingish = None not in (mech, state) and (column(head, "severity", "proof", "read by") is not None)
             kind = ("finding" if findingish else
                     "decision" if built is not None else
@@ -792,12 +842,17 @@ def cmd_ledger(a):
                     counts_toward_family = (sev is None or serious or "should" in row[sev].lower()) and \
                         not st.lower().startswith("accepted")
                     if row[mech].lower() not in BLANK and not st.lower().startswith("not a defect"):
-                        # R2-M1a and R2-M1b are two paths of one finding; R2 is the review it came from.
-                        rid = re.sub(r"(?<=\d)[a-z]$", "", (row[0].split() or ["?"])[0].strip("*`.:,"))
+                        rid = finding_id((row[0].split() or ["?"])[0])
                         for ids in (([seen[row[mech].lower()]] if serious else []) +
                                     ([family[row[mech].lower()]] if counts_toward_family else [])):
                             if rid not in ids:
                                 ids.append(rid)
+                    if origin is not None and counts_toward_family and row[origin].lower() not in BLANK:
+                        made = not row[origin].lower().startswith(("build", "before"))
+                        origins[finding_id((row[0].split() or ["?"])[0]).rpartition("-")[0]][made] += 1
+                    if sev is not None and re.match(r"nit|note", row[sev], re.I) and st.lower().startswith("accepted") \
+                            and "owner" not in st.lower():
+                        notes.append((path, ln, row[0], row[mech].lower()))
                     if st.lower().startswith("fixed"):
                         proof, reader = column(head, "proof", "test"), column(head, "read by")
                         if proof is None or row[proof].lower() in BLANK:
@@ -819,17 +874,27 @@ def cmd_ledger(a):
                     why.append(row[result] or "empty")
                 if why:
                     open_rows.append((kind, "%s:%d  %s: %s" % (path, ln, row[0][:90] or "(no id)", "; ".join(why))))
+    for path, ln, rid, m in notes:
+        if seen.get(m):
+            open_rows.append(("finding", "%s:%d  %s: accepted as a note, but %s has a must-fix (%s): grade it by what "
+                              "happens" % (path, ln, rid[:90], m, seen[m][0])))
+    repeats = {m: ids for m, ids in seen.items() if len({i.rpartition("-")[0] for i in ids}) > 1}
+    for m, ids in sorted(repeats.items()):
+        left = [i for i in ids if i not in answered[m]]
+        counts["design"] += 1
+        if left:
+            open_rows.append(("design", "%s: no design row answers %s" % (m, ", ".join(left))))
     counts = {k: n for k, n in counts.items() if n}
-    for kind in ("fact", "barrier", "finding", "decision", "case"):
+    for kind in ("fact", "barrier", "finding", "design", "decision", "case"):
         hits = [t for k, t in open_rows if k == kind]
         if hits:
             print("[open %s rows] %d of %d" % (kind, len(hits), counts[kind]))
             for t in hits:
                 print("  " + t)
-    repeats = {m: ids for m, ids in seen.items() if len({i.rpartition("-")[0] for i in ids}) > 1}
     if repeats:
         print("[repeat mechanism] don't patch these again: simplify the design, or take it to the owner. With no "
-              "owner to answer, build the option with the fewest states and record it as unratified")
+              "owner to answer, build the option with the fewest states and record it as unratified. Either way, "
+              "add a row to | Mechanism | Answers (finding IDs) | Design | Chosen by | before the next edit")
         for m, ids in sorted(repeats.items()):
             print("  %s: must-fixes in more than one review (%s)" % (m, ", ".join(ids)))
     families = {m: ids for m, ids in family.items()
@@ -839,6 +904,10 @@ def cmd_ledger(a):
               "more case. State the rule, list every site or cell from a grep or a grid, and test each one")
         for m, ids in sorted(families.items()):
             print("  %s: %s" % (m, ", ".join(ids)))
+    if origins:
+        print("[origin] should-fix or worse rows, by review: how many a fix round made or left behind")
+        for review, (built, made) in origins.items():
+            print("  %s: %d of %d" % (review or "?", made, built + made))
     if a.only == "fact" and not counts:
         print("section 2 numbers no facts: give each fact about code or a program you don't own an id (F1, F2) "
               "and walk it in section 10, or write the line \"Facts: none\" in section 2 when there are none")
@@ -1269,6 +1338,24 @@ def section7_for(path, task):
     return out
 
 
+PLATFORM_CALL = re.compile(r"\b(visibilitychange|pagehide|beforeunload|popstate|sendBeacon|navigator\.clipboard"
+                           r"|navigator\.serviceWorker|history\.(?:push|replace)State|keepalive:\s*true)")
+
+
+def platform_calls(repo, plan, task, owned):
+    """Page-lifecycle, history and clipboard APIs named in the task's row or called in the files it owns."""
+    text = []
+    for head, rows in md_tables(plan):
+        if head[:1] == ["id"] and column(head, "owned") is not None:
+            text += [" ".join(row) for _, row in rows if row[0].lower() == task.strip().lower()]
+    for p in owned:
+        full = os.path.join(repo, p)
+        if not is_test(p) and os.path.isfile(full):
+            with open(full, errors="replace") as fh:
+                text.append(fh.read())
+    return sorted(set(PLATFORM_CALL.findall("\n".join(text))))
+
+
 def squash(text):
     return " ".join(text.replace("|", " ").split())
 
@@ -1311,6 +1398,9 @@ def cmd_brief(a):
         problems.append("build-rules sections for its risk tags (%s) not named: %s"
                         % (", ".join(tags) or "none", "; ".join(missing)))
     owned = BACKTICKED.findall(owned_cell) or [p.strip() for p in owned_cell.split(",") if p.strip()]
+    calls = platform_calls(a.repo, a.plan, a.task, owned) if risk_cell is not None and "platform" not in words else []
+    if calls:
+        problems.append("the task uses %s, so its Risk cell needs `platform` and its brief that section" % ", ".join(calls))
     gone = [p for p in owned if p not in text]
     if gone:
         problems.append("owned files not listed: %s" % ", ".join(gone))
@@ -1397,6 +1487,65 @@ def plain(text):
     return " ".join(re.sub(r"[*_`|\"\u201c\u201d\\]", " ", text).split()).lower()
 
 
+def cited_entries(path, ident):
+    """[(line, sentence, alone)] for the table rows, list items (with what's nested in them) and sections of a spec
+    that `ident` names. `alone` is True when the sentence is the only one on its entry."""
+    with open(path, errors="replace") as fh:
+        lines = fh.read().splitlines()
+    name = re.escape(ident) + r"(?![\w-]|\.\d)"
+    opens = re.compile(r"^\s*(?:[-*+]\s+)?[*_`(\[]*" + name)
+    spans, fenced, skip = [], False, set()
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            skip.add(i)
+        elif fenced:
+            skip.add(i)
+    for i, line in enumerate(lines):
+        if i in skip:
+            continue
+        depth = len(line) - len(line.lstrip("#"))
+        if 0 < depth < 7 and re.search(r"(?<![\w.-])" + name, line, re.I):
+            end = next((j for j in range(i + 1, len(lines)) if j not in skip and re.match(r"#{1,%d}\s" % depth, lines[j])),
+                       len(lines))
+            spans.append(range(i + 1, end))
+        elif line.lstrip().startswith("|"):
+            if line.strip().strip("|").split("|")[0].strip(" *_`") == ident:
+                spans.append(range(i, i + 1))
+        elif opens.match(line):
+            indent, end = len(line) - len(line.lstrip()), i + 1
+            while end < len(lines) and (not lines[end].strip() or len(lines[end]) - len(lines[end].lstrip()) > indent):
+                end += 1
+            spans.append(range(i, end))
+    # A sentence can wrap over lines, so join each paragraph or item before splitting it.
+    blocks, last = [], None
+    for i in sorted({i for span in spans for i in span} - skip):
+        line = lines[i]
+        row = line.lstrip().startswith("|")
+        if not line.strip() or line.startswith("#") or re.match(r"^\s*\|?\s*:?-{2,}", line) or (
+                row and i + 1 < len(lines) and re.match(r"^\s*\|?\s*:?-{2,}[\s:|-]*$", lines[i + 1])):
+            last = None
+            continue
+        item = LIST_ITEM.match(line)
+        text = item.group(1) if item else line.strip()
+        if row:
+            cells = [c.strip() for c in re.sub(r"\\\|", "\0", line.strip()).strip("|").split("|")]
+            text = " \n".join(c.replace("\0", "|") for c in (cells[1:] if cells[0].strip(" *_`") == ident else cells))
+        else:
+            text = re.sub(r"^[*_`(\[]*" + name + r"[*_`)\]]*[.:)]*\s*", "", text)
+        if last is None or row or item:
+            blocks.append([i + 1, text])
+        else:
+            blocks[-1][1] += " " + text
+        last = None if row else i
+    out = []
+    for ln, text in blocks:
+        parts = [p.strip() for p in re.split(r"\n|<br\s*/?>|(?<=[.!?;])[*_`\"\u201d)]*\s+", text)]
+        parts = [p for p in parts if len(re.findall(r"\w+", p)) >= 3]
+        out += [(ln, p, len(parts) == 1) for p in parts]
+    return out
+
+
 def cmd_trace(a):
     try:
         with open(a.plan, errors="replace") as fh:
@@ -1417,7 +1566,8 @@ def cmd_trace(a):
         elif not fenced and line.lstrip().startswith("|"):
             rows.append(line)
     table, quoted = "\n".join(rows), "\n".join(plain(r) for r in rows)
-    status = 0
+    status, found = 0, set()
+    wanted = [i.strip() for group in a.cites or [] for i in group.split(",") if i.strip()]
     for spec, entries in specs:
         mine = [(ln, words) for ln, words, paths in entries if any(touches(p, o) for p in paths for o in owned)]
         cited = set()
@@ -1432,6 +1582,21 @@ def cmd_trace(a):
         for ln, words in left:
             status = 1
             print("  UNTRACED %s:%d  %s" % (spec, ln, words[:140]))
+        for ident in wanted:
+            sentences = cited_entries(spec, ident)
+            if sentences:
+                found.add(ident)
+            left = [(ln, s) for ln, s, alone in sentences
+                    if plain(s).rstrip(".;:!?")[:80] not in quoted and not (alone and ln in cited)]
+            if sentences:
+                print("trace: %s: %s has %d sentences, %d quoted by no plan row" % (spec, ident, len(sentences), len(left)))
+            for ln, s in left:
+                status = 1
+                print("  UNQUOTED %s:%d  %s" % (spec, ln, s[:140]))
+    for ident in wanted:
+        if ident not in found:
+            status = 1
+            print("  NOT FOUND %s: no row, list item or heading in the spec files starts with or names it" % ident)
     return status
 
 
@@ -1463,6 +1628,8 @@ def main(argv=None):
     s.add_argument("reports", nargs="+", help="JUnit XML or Jest/Vitest JSON report files")
     s.add_argument("--baseline", nargs="*", help="report(s) from the base branch or last CI run")
     s.add_argument("--require-env", nargs="*", help="env vars the run needs (e.g. DATABASE_URL)")
+    s.add_argument("--log", nargs="*", help="the run's saved output, searched for warnings a green run hides")
+    s.add_argument("--baseline-log", nargs="*", help="saved output from the base branch; its warnings aren't reported")
     s.add_argument("--scan-tests", help="directory to scan for silent early-return guards in test helpers")
     s.add_argument("--zero-ms", type=float, default=1.0, help="per-test time treated as 'didn't run' (ms)")
     s.add_argument("--min-suite", type=int, default=2, help="minimum passing tests for a suite to be flagged")
@@ -1492,12 +1659,15 @@ def main(argv=None):
                                      "and the self-check")
     r.add_argument("--plan", required=True, help="the plan file")
     r.add_argument("--task", required=True, help="the task id, as the plan's task table writes it")
+    r.add_argument("--repo", default=".", help="folder the plan's owned files are relative to (default: .)")
     r.add_argument("brief", help="the brief, saved as a file before it is sent")
     r.set_defaults(func=cmd_brief)
 
     t = sub.add_parser("trace", help="spec rows about files the plan owns that no plan row cites or quotes")
     t.add_argument("--plan", required=True, help="the plan file")
     t.add_argument("specs", nargs="+", help="the spec files the plan is built on, in this repo or another")
+    t.add_argument("--cites", action="append", metavar="ID[,ID]", help="spec rows, items or sections the ticket cites: "
+                   "every sentence of each must be quoted by a plan table row (repeatable)")
     t.set_defaults(func=cmd_trace)
 
     a = p.parse_args(argv)
